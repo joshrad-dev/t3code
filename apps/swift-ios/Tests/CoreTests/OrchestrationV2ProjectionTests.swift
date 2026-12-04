@@ -397,6 +397,62 @@ final class OrchestrationV2ProjectionTests: XCTestCase {
         XCTAssertEqual(state.projection.subagents.last?.status, "completed")
     }
 
+    func testCompactTurnItemsSnapshotRestoresLocalVisibleItemsAndPreservesRetainedAndInherited() throws {
+        let inherited = V2Fixture.patch(V2Fixture.assistant("parent-answer", ordinal: 1), ["threadId": .string("parent")])
+        let localFirst = V2Fixture.user("local-user", ordinal: 2)
+        let localSecond = V2Fixture.assistant("local-answer", ordinal: 3, text: "Done")
+        let retainedPending = V2Fixture.item("retained-approval", type: "approval_request", ordinal: 1, fields: [
+            "requestId": .string("req-1"), "requestKind": .string("command"), "prompt": .string("Allow?"),
+        ])
+        let compact = V2Fixture.patch(
+            V2Fixture.snapshot(fields: [
+                "turnItems": .array([retainedPending]),
+                "visibleTurnItems": .array([
+                    V2Fixture.row(inherited, visibility: "inherited", position: 0),
+                    V2Fixture.row(localFirst, visibility: "local", position: 1),
+                    V2Fixture.row(localSecond, visibility: "local", position: 2),
+                ]),
+            ]),
+            ["turnItemsOmitLocalVisible": .bool(true)]
+        )
+        let state = try OrchestrationV2ThreadState(snapshot: compact)
+        XCTAssertEqual(state.projection.turnItems.map(\.id), ["local-user", "local-answer", "retained-approval"])
+        XCTAssertEqual(state.projection.visibleTurnItems.map(\.sourceItemId), ["parent-answer", "local-user", "local-answer"])
+        XCTAssertEqual(state.normalizedSnapshot().thread.messages.map(\.text), ["Answer", "Question", "Done"])
+
+        // Duplicate between visibleTurnItems and turnItems when turnItemsOmitLocalVisible is true still fails validation.
+        let duplicate = V2Fixture.patch(
+            V2Fixture.snapshot(fields: [
+                "turnItems": .array([localFirst]),
+                "visibleTurnItems": .array([V2Fixture.row(localFirst, visibility: "local", position: 0)]),
+            ]),
+            ["turnItemsOmitLocalVisible": .bool(true)]
+        )
+        XCTAssertThrowsError(try OrchestrationV2ThreadState(snapshot: duplicate))
+    }
+
+    func testPromptSuggestionAndEnvironmentStopProbeCapabilitiesDecodeCleanly() throws {
+        let suggestion = try JSONValue.object([
+            "runId": .string("run-42"), "text": .string("Run the unit tests next"),
+        ]).decode(OrchestrationV2PromptSuggestion.self)
+        XCTAssertEqual(suggestion, OrchestrationV2PromptSuggestion(runId: "run-42", text: "Run the unit tests next"))
+
+        let capabilities = try JSONValue.object([
+            "repositoryIdentity": .bool(true),
+            "connectionProbe": .bool(true),
+            "threadStop": .bool(true),
+            "threadForceStop": .bool(true),
+        ]).decode(EnvironmentDescriptor.Capabilities.self)
+        XCTAssertTrue(capabilities.supportsConnectionProbe)
+        XCTAssertTrue(capabilities.supportsThreadStop)
+        XCTAssertTrue(capabilities.supportsThreadForceStop)
+
+        let minimal = try JSONValue.object([:]).decode(EnvironmentDescriptor.Capabilities.self)
+        XCTAssertFalse(minimal.supportsConnectionProbe)
+        XCTAssertFalse(minimal.supportsThreadStop)
+        XCTAssertFalse(minimal.supportsThreadForceStop)
+    }
+
     func testFailedAttemptsKeepTheirOutputAndInheritedRowsSurviveLocalRollback() throws {
         let local = V2Fixture.assistant("local", ordinal: 1)
         let inherited = V2Fixture.patch(V2Fixture.assistant("inherited", ordinal: 1), ["threadId": .string("parent")])

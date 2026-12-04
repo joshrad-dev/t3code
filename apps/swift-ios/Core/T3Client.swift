@@ -147,6 +147,28 @@ public actor T3Client {
         await rpc.reconnect()
     }
 
+    public func currentCapabilities() -> EnvironmentDescriptor.Capabilities? {
+        (latestServerEnvironment ?? environment.descriptor)?.capabilities
+    }
+
+    public func probe(timeout: Duration = .seconds(2)) async throws {
+        guard await rpc.isConnected() else { throw RPCError.disconnected }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            group.addTask { [rpc] in
+                _ = try await rpc.request(
+                    RPCMethod.serverProbe.rawValue,
+                    as: JSONValue.self
+                )
+            }
+            group.addTask {
+                try await Task.sleep(for: timeout)
+                throw RPCError.responseTimedOut
+            }
+            defer { group.cancelAll() }
+            _ = try await group.next()
+        }
+    }
+
     public func liveConnectionActive() async -> Bool {
         await rpc.isConnected()
     }
@@ -530,7 +552,10 @@ public actor T3Client {
             guard let self else { return }
             let stream = await rpc.subscribe(
                 RPCMethod.subscribeServerConfig.rawValue,
-                payload: .object(["usageLimitSources": .bool(true)]),
+                payload: .object([
+                    "omitKeybindings": .bool(true),
+                    "usageLimitSources": .bool(true),
+                ]),
                 as: ServerConfigStreamEvent.self
             )
             do {
@@ -631,7 +656,7 @@ public actor T3Client {
         Self.isUnsupportedRPCMethod(error, method: RPCMethod.subscribeServerConfig.rawValue)
     }
 
-    private static func isUnsupportedRPCMethod(_ error: any Error, method: String) -> Bool {
+    static func isUnsupportedRPCMethod(_ error: any Error, method: String) -> Bool {
         guard let message = (error as? RPCError)?.remoteMessage else { return false }
         let value = message.lowercased()
         guard value.contains(method.lowercased()) else {
@@ -965,9 +990,32 @@ public actor T3Client {
 
     @discardableResult
     public func interrupt(threadID: String, turnID: String? = nil) async throws -> DispatchResult {
-        try await dispatch(
+        let descriptor = try await validatedEnvironment()
+        if turnID == nil, descriptor.capabilities.supportsThreadStop {
+            return try await orchestrationV2.dispatch(
+                OrchestrationV2Commands.stopThread(threadID: threadID),
+                serverResolvedCommandContext: descriptor.capabilities.serverResolvedCommandContext == true
+            )
+        }
+        return try await dispatch(
             OrchestrationCommands.interrupt(threadID: threadID, turnID: turnID)
         )
+    }
+
+    public func forceStopThread(threadID: String, runID: String? = nil) async throws {
+        let descriptor = try await validatedEnvironment()
+        guard descriptor.capabilities.supportsThreadForceStop else {
+            _ = try await interrupt(threadID: threadID, turnID: runID)
+            return
+        }
+        try await orchestrationV2.forceStopThread(threadID: threadID, runID: runID)
+    }
+
+    public func promptSuggestions(
+        threadID: String
+    ) async throws -> AsyncThrowingStream<OrchestrationV2PromptSuggestion?, Error> {
+        _ = try await validatedEnvironment()
+        return try await orchestrationV2.promptSuggestions(threadID: threadID)
     }
 
     @discardableResult
@@ -2397,6 +2445,7 @@ public actor EnvironmentRuntime {
 
 public enum RPCMethod: String, Sendable {
     case secretsAnswerRequest = "secrets.answerRequest"
+    case serverProbe = "server.probe"
     case serverGetConfig = "server.getConfig"
     case serverRefreshProviders = "server.refreshProviders"
     case serverUpdateSettings = "server.updateSettings"

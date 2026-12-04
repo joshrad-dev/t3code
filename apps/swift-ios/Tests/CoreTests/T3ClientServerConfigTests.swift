@@ -100,7 +100,10 @@ final class T3ClientServerConfigTests: XCTestCase {
         let initialTags = await connection.tags()
         XCTAssertEqual(initialTags, ["subscribeServerConfig"])
         let subscriptionPayloads = await connection.payloads(for: "subscribeServerConfig")
-        XCTAssertEqual(subscriptionPayloads, [.object(["usageLimitSources": .bool(true)])])
+        XCTAssertEqual(
+            subscriptionPayloads,
+            [.object(["omitKeybindings": .bool(true), "usageLimitSources": .bool(true)])]
+        )
 
         try await connection.pushUsageLimitSources(ids: ["proxy"])
         guard case let .usageLimitSourcesUpdated(sources)? = try await iterator.next() else {
@@ -214,7 +217,10 @@ final class T3ClientServerConfigTests: XCTestCase {
         XCTAssertNotNil(currentConnectionID)
         XCTAssertNotEqual(currentConnectionID, originalConnectionID)
         let payloads = await older.payloads(for: "subscribeServerConfig")
-        XCTAssertEqual(payloads, [.object(["usageLimitSources": .bool(true)])])
+        XCTAssertEqual(
+            payloads,
+            [.object(["omitKeybindings": .bool(true), "usageLimitSources": .bool(true)])]
+        )
         await client.disconnect()
     }
 

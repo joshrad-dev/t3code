@@ -65,6 +65,8 @@ public final class FeatureRootModel: ObservableObject {
     public private(set) var details: [String: FeatureThreadDetail] = [:]
     @Published private(set) var detailLoadStates: [String: FeatureThreadLoadState] = [:]
     @Published private(set) var threadSyncStates: [String: FeatureThreadSyncState] = [:]
+    @Published public private(set) var promptSuggestionsByThreadID: [String: FeaturePromptSuggestion] = [:]
+    private var promptSuggestionTasks: [String: Task<Void, Never>] = [:]
     private var backgroundedAt: Date?
     /// Advances when a Home shelf or order input changes (see `HomeOrderKey`)
     /// or when projects, environments, providers, or preferences change.
@@ -860,9 +862,43 @@ public final class FeatureRootModel: ObservableObject {
 
     /// Ends any selected-thread transport work when its detail view closes.
     public func releaseThread(_ id: String) {
+        stopObservingPromptSuggestions(threadID: id)
         client.releaseThread(id: id)
         markDetailRecentlyUsed(id)
         evictOldThreadDetailsIfNeeded()
+    }
+
+    public func observePromptSuggestions(threadID: String) {
+        guard promptSuggestionTasks[threadID] == nil else { return }
+        let stream = client.promptSuggestions(threadID: threadID)
+        promptSuggestionTasks[threadID] = Task { [weak self] in
+            defer {
+                if let self {
+                    self.promptSuggestionTasks.removeValue(forKey: threadID)
+                }
+            }
+            for await suggestion in stream {
+                guard !Task.isCancelled, let self else { return }
+                let trimmed = suggestion?.text.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if let suggestion, !trimmed.isEmpty {
+                    let normalized = FeaturePromptSuggestion(runID: suggestion.runID, text: trimmed)
+                    if self.promptSuggestionsByThreadID[threadID] != normalized {
+                        self.promptSuggestionsByThreadID[threadID] = normalized
+                    }
+                } else if self.promptSuggestionsByThreadID[threadID] != nil {
+                    self.promptSuggestionsByThreadID.removeValue(forKey: threadID)
+                }
+            }
+        }
+    }
+
+    public func stopObservingPromptSuggestions(threadID: String) {
+        promptSuggestionTasks.removeValue(forKey: threadID)?.cancel()
+        promptSuggestionsByThreadID.removeValue(forKey: threadID)
+    }
+
+    public func clearPromptSuggestion(threadID: String) {
+        promptSuggestionsByThreadID.removeValue(forKey: threadID)
     }
 
     public func sendMessage(_ submission: FeatureMessageSubmission) async -> Bool {
@@ -1186,6 +1222,31 @@ public final class FeatureRootModel: ObservableObject {
         }
         await perform {
             try await client.cancelTurn(threadID: threadID)
+        }
+    }
+
+    public func forceStopThread(threadID: String) async {
+        if pendingSubmissionsByID.values.contains(where: {
+            $0.threadID == threadID && $0.creation != nil
+        }) {
+            await stopOutboxDrain()
+            let queued = pendingSubmissionsByID.values.filter { $0.threadID == threadID }
+            for submission in queued {
+                if !(await discardQueuedSubmission(submission)) {
+                    scheduleOutboxRetry()
+                }
+            }
+            if pendingThreadsByID[threadID] == nil,
+               snapshot.threads.contains(where: { $0.id == threadID }) {
+                await perform {
+                    try await client.forceStopThread(threadID: threadID)
+                }
+            }
+            scheduleOutboxDrain()
+            return
+        }
+        await perform {
+            try await client.forceStopThread(threadID: threadID)
         }
     }
 
@@ -1736,6 +1797,9 @@ public final class FeatureRootModel: ObservableObject {
         activeDetailLoadRequests.removeAll()
         detailLoadStates.removeAll()
         threadSyncStates.removeAll()
+        promptSuggestionTasks.values.forEach { $0.cancel() }
+        promptSuggestionTasks.removeAll()
+        promptSuggestionsByThreadID.removeAll()
         detailMetadataRevisions.removeAll()
         let hadDetails = !details.isEmpty
         if hadDetails {

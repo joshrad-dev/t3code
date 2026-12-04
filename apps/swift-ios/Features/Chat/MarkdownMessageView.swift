@@ -803,6 +803,8 @@ private struct MarkdownCodeBlockView: View {
     let renderedCode: MarkdownRenderedInline
     let selectionContext: MarkdownSelectionContext
     @State private var wrapOverride: Bool?
+    @State private var didCopy = false
+    @State private var copyResetTask: Task<Void, Never>?
 
     private var wrapsLines: Bool {
         wrapOverride ?? MarkdownCodeBlockWrapping.wrapsByDefault(language: language)
@@ -834,14 +836,27 @@ private struct MarkdownCodeBlockView: View {
                 .accessibilityHint("Toggles line wrapping for this code block")
                 Button {
                     UIPasteboard.general.string = code
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    didCopy = true
+                    copyResetTask?.cancel()
+                    copyResetTask = Task {
+                        try? await Task.sleep(for: .seconds(1.6))
+                        guard !Task.isCancelled else { return }
+                        didCopy = false
+                    }
                 } label: {
-                    Label("Copy", systemImage: "doc.on.doc")
+                    Label(didCopy ? "Copied" : "Copy", systemImage: didCopy ? "checkmark" : "doc.on.doc")
                         .font(T3Typography.control)
-                        .foregroundStyle(T3Colors.textSecondary)
+                        .foregroundStyle(didCopy ? T3Colors.success : T3Colors.textSecondary)
                         .frame(minHeight: 32)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(didCopy ? "Copied code" : "Copy code")
                 .accessibilityHint("Copies this code block")
+                .onDisappear {
+                    copyResetTask?.cancel()
+                    copyResetTask = nil
+                }
             }
             .padding(.horizontal, 13)
             .frame(minHeight: 40)

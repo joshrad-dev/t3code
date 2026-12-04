@@ -858,7 +858,8 @@ public struct WorkspaceView: View {
         case let .threadJump(number):
             guard renderedThreads.indices.contains(number - 1) else { return }
             openThread(renderedThreads[number - 1].id)
-        case .commandPalette, .cycleHost, .files, .terminal, .review, .copyThreadReference:
+        case .commandPalette, .cycleHost, .files, .terminal, .review, .copyThreadReference,
+             .focusComposer, .stopRun, .togglePlanMode:
             break // Active screen scopes own these commands.
         }
     }

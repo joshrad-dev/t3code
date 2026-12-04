@@ -1627,6 +1627,16 @@ public enum FeatureApprovalDecision: String, Sendable, Codable {
     }
 }
 
+public struct FeaturePromptSuggestion: Equatable, Sendable {
+    public let runID: String
+    public let text: String
+
+    public init(runID: String, text: String) {
+        self.runID = runID
+        self.text = text
+    }
+}
+
 public enum FeatureThreadSyncState: Sendable, Equatable {
     case catchingUp
     case reconnecting

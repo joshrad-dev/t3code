@@ -7,125 +7,181 @@ struct FeatureComposerApprovalPanel: View {
     let isResponding: Bool
     let onDecision: (FeatureApprovalDecision) -> Void
     let onCancelTurn: () -> Void
+    @State private var isCollapsed = false
 
     var body: some View {
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 8) {
-                    Text("Pending approval")
-                        .font(T3Typography.eyebrow)
-                        .tracking(1.3)
-                        .textCase(.uppercase)
-                        .foregroundStyle(T3Colors.warning)
+            if isCollapsed {
+                Button {
+                    isCollapsed = false
+                } label: {
+                    HStack(spacing: 8) {
+                        Text("Pending approval")
+                            .font(T3Typography.eyebrow)
+                            .tracking(1.1)
+                            .textCase(.uppercase)
+                            .foregroundStyle(T3Colors.warning)
 
-                    Spacer()
+                        Text(approval.appName ?? approval.title)
+                            .font(T3Typography.supportingStrong)
+                            .foregroundStyle(T3Colors.textPrimary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
 
-                    if total > 1 {
-                        Text("\(position)/\(total)")
-                            .font(T3Typography.supportingStrong.monospacedDigit())
-                            .foregroundStyle(T3Colors.textTertiary)
-                    }
-                }
+                        Spacer(minLength: 4)
 
-                Text(approval.appName ?? approval.title)
-                    .font(T3Typography.navigationTitle)
-                    .foregroundStyle(T3Colors.textPrimary)
-                    .padding(.top, 5)
-
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(detailLabel)
-                        .font(T3Typography.supportingStrong)
-                        .tracking(0.7)
-                        .textCase(.uppercase)
-                        .foregroundStyle(T3Colors.textTertiary)
-
-                    // A patch or command can be a whole diff. Scroll it so
-                    // the decision buttons below never leave the screen.
-                    ScrollView {
-                        Text(approval.detail)
-                            .font(
-                                approval.kind == .command
-                                    ? T3Typography.code
-                                    : T3Typography.threadBody
-                            )
-                            .foregroundStyle(T3Colors.textPrimary.opacity(0.92))
-                            .lineSpacing(3)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .textSelection(.enabled)
-                            .t3CodeTextSize(approval.kind == .command)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .frame(maxHeight: 220)
-                }
-                .padding(10)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(T3Colors.input, in: RoundedRectangle(cornerRadius: 10))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 10)
-                        .stroke(T3Colors.border, lineWidth: 1)
-                }
-                .padding(.top, 9)
-
-                if !approval.canRespond {
-                    Text("The provider process for this request is no longer available. Interrupt or restart the run to continue.")
-                        .font(T3Typography.supporting)
-                        .foregroundStyle(T3Colors.textSecondary)
-                        .padding(.top, 9)
-                }
-                if let warning = options.compactMap(\.warning).first(where: { !$0.isEmpty }) {
-                    Text(warning)
-                        .font(T3Typography.supporting)
-                        .foregroundStyle(T3Colors.warning)
-                        .padding(.top, 9)
-                }
-            }
-            .padding(.horizontal, 15)
-            .padding(.vertical, 12)
-            .background(T3Colors.subtle)
-
-            Divider().overlay(T3Colors.separator)
-
-            VStack(spacing: 9) {
-                LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 7) {
-                    ForEach(positiveOptions) { option in
-                        approvalButton(
-                            option.label,
-                            background: option.decision == .allowOnce ? T3Colors.accent : .clear,
-                            border: option.decision == .allowOnce ? .clear : T3Colors.border,
-                            foreground: option.decision == .allowOnce ? .white : T3Colors.textPrimary,
-                            action: { onDecision(option.decision) }
-                        )
-                    }
-                }
-                .disabled(!approval.canRespond)
-                .opacity(approval.canRespond ? 1 : 0.56)
-
-                HStack(spacing: 26) {
-                    ForEach(negativeOptions) { option in
-                        Button(option.label, role: .destructive) {
-                            onDecision(option.decision)
+                        if total > 1 {
+                            Text("\(position)/\(total)")
+                                .font(T3Typography.supportingStrong.monospacedDigit())
+                                .foregroundStyle(T3Colors.textTertiary)
                         }
-                        .foregroundStyle(T3Colors.danger)
-                        .frame(minHeight: T3Metrics.minimumTapTarget)
-                        .disabled(!approval.canRespond)
-                        .opacity(approval.canRespond ? 1 : 0.56)
+
+                        Image(systemName: "chevron.up")
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(T3Colors.textSecondary)
+                    }
+                    .padding(.horizontal, 15)
+                    .frame(minHeight: T3Metrics.minimumTapTarget)
+                    .background(T3Colors.subtle)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Expand pending approval")
+                .accessibilityIdentifier("approval-panel-expand")
+            } else {
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 8) {
+                        Text("Pending approval")
+                            .font(T3Typography.eyebrow)
+                            .tracking(1.3)
+                            .textCase(.uppercase)
+                            .foregroundStyle(T3Colors.warning)
+
+                        Spacer()
+
+                        if total > 1 {
+                            Text("\(position)/\(total)")
+                                .font(T3Typography.supportingStrong.monospacedDigit())
+                                .foregroundStyle(T3Colors.textTertiary)
+                        }
+
+                        Button {
+                            isCollapsed = true
+                        } label: {
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(T3Colors.textSecondary)
+                                .frame(width: 30, height: 30)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Collapse pending approval")
+                        .accessibilityIdentifier("approval-panel-collapse")
                     }
 
-                    Button("Cancel turn", action: onCancelTurn)
-                        .foregroundStyle(T3Colors.textTertiary)
-                        .frame(minHeight: T3Metrics.minimumTapTarget)
+                    Text(approval.appName ?? approval.title)
+                        .font(T3Typography.navigationTitle)
+                        .foregroundStyle(T3Colors.textPrimary)
+                        .padding(.top, 5)
+
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(detailLabel)
+                            .font(T3Typography.supportingStrong)
+                            .tracking(0.7)
+                            .textCase(.uppercase)
+                            .foregroundStyle(T3Colors.textTertiary)
+
+                        // A patch or command can be a whole diff. Scroll it so
+                        // the decision buttons below never leave the screen.
+                        ScrollView {
+                            Text(approval.detail)
+                                .font(
+                                    approval.kind == .command
+                                        ? T3Typography.code
+                                        : T3Typography.threadBody
+                                )
+                                .foregroundStyle(T3Colors.textPrimary.opacity(0.92))
+                                .lineSpacing(3)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                                .t3CodeTextSize(approval.kind == .command)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .frame(maxHeight: 220)
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(T3Colors.input, in: RoundedRectangle(cornerRadius: 10))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 10)
+                            .stroke(T3Colors.border, lineWidth: 1)
+                    }
+                    .padding(.top, 9)
+
+                    if !approval.canRespond {
+                        Text("The provider process for this request is no longer available. Interrupt or restart the run to continue.")
+                            .font(T3Typography.supporting)
+                            .foregroundStyle(T3Colors.textSecondary)
+                            .padding(.top, 9)
+                    }
+                    if let warning = options.compactMap(\.warning).first(where: { !$0.isEmpty }) {
+                        Text(warning)
+                            .font(T3Typography.supporting)
+                            .foregroundStyle(T3Colors.warning)
+                            .padding(.top, 9)
+                    }
                 }
-                .font(T3Typography.supportingStrong)
-                .buttonStyle(.plain)
-                .frame(maxWidth: .infinity)
+                .padding(.horizontal, 15)
+                .padding(.vertical, 12)
+                .background(T3Colors.subtle)
+
+                Divider().overlay(T3Colors.separator)
+
+                VStack(spacing: 9) {
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 7) {
+                        ForEach(positiveOptions) { option in
+                            approvalButton(
+                                option.label,
+                                background: option.decision == .allowOnce ? T3Colors.accent : .clear,
+                                border: option.decision == .allowOnce ? .clear : T3Colors.border,
+                                foreground: option.decision == .allowOnce ? .white : T3Colors.textPrimary,
+                                action: { onDecision(option.decision) }
+                            )
+                        }
+                    }
+                    .disabled(!approval.canRespond)
+                    .opacity(approval.canRespond ? 1 : 0.56)
+
+                    HStack(spacing: 26) {
+                        ForEach(negativeOptions) { option in
+                            Button(option.label, role: .destructive) {
+                                onDecision(option.decision)
+                            }
+                            .foregroundStyle(T3Colors.danger)
+                            .frame(minHeight: T3Metrics.minimumTapTarget)
+                            .disabled(!approval.canRespond)
+                            .opacity(approval.canRespond ? 1 : 0.56)
+                        }
+
+                        Button("Cancel turn", action: onCancelTurn)
+                            .foregroundStyle(T3Colors.textTertiary)
+                            .frame(minHeight: T3Metrics.minimumTapTarget)
+                    }
+                    .font(T3Typography.supportingStrong)
+                    .buttonStyle(.plain)
+                    .frame(maxWidth: .infinity)
+                }
+                .padding(.horizontal, 10)
+                .padding(.top, 10)
+                .padding(.bottom, 11)
             }
-            .padding(.horizontal, 10)
-            .padding(.top, 10)
-            .padding(.bottom, 11)
         }
         .disabled(isResponding)
         .opacity(isResponding ? 0.56 : 1)
         .accessibilityElement(children: .contain)
+        .t3OnChange(of: approval.id) { _, _ in
+            isCollapsed = false
+        }
     }
 
     private func approvalButton(
@@ -195,27 +251,79 @@ struct FeatureComposerUserInputPanel: View {
     @State private var draftError: String?
     @State private var draftWrite: Task<Void, Never>?
     @State private var isSubmittingAnswer = false
+    @State private var isCollapsed = false
 
     var body: some View {
         Group {
             if let question = activeQuestion {
                 VStack(spacing: 0) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        HStack(spacing: 8) {
-                            Text(question.header)
-                                .font(T3Typography.eyebrow)
-                                .tracking(1.3)
-                                .textCase(.uppercase)
-                                .foregroundStyle(T3Colors.accent)
+                    if isCollapsed {
+                        Button {
+                            isCollapsed = false
+                        } label: {
+                            HStack(spacing: 8) {
+                                Text(question.header)
+                                    .font(T3Typography.eyebrow)
+                                    .tracking(1.1)
+                                    .textCase(.uppercase)
+                                    .foregroundStyle(T3Colors.accent)
 
-                            Spacer()
+                                Text(question.question)
+                                    .font(T3Typography.supportingStrong)
+                                    .foregroundStyle(T3Colors.textPrimary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
 
-                            if input.questions.count > 1 {
-                                Text("\(questionIndex + 1)/\(input.questions.count)")
-                                    .font(T3Typography.supportingStrong.monospacedDigit())
-                                    .foregroundStyle(T3Colors.textTertiary)
+                                Spacer(minLength: 4)
+
+                                if input.questions.count > 1 {
+                                    Text("\(questionIndex + 1)/\(input.questions.count)")
+                                        .font(T3Typography.supportingStrong.monospacedDigit())
+                                        .foregroundStyle(T3Colors.textTertiary)
+                                }
+
+                                Image(systemName: "chevron.up")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(T3Colors.textSecondary)
                             }
+                            .padding(.horizontal, 15)
+                            .frame(minHeight: T3Metrics.minimumTapTarget)
+                            .background(T3Colors.subtle)
+                            .contentShape(Rectangle())
                         }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Expand question")
+                        .accessibilityIdentifier("user-input-panel-expand")
+                    } else {
+                        VStack(alignment: .leading, spacing: 0) {
+                            HStack(spacing: 8) {
+                                Text(question.header)
+                                    .font(T3Typography.eyebrow)
+                                    .tracking(1.3)
+                                    .textCase(.uppercase)
+                                    .foregroundStyle(T3Colors.accent)
+
+                                Spacer()
+
+                                if input.questions.count > 1 {
+                                    Text("\(questionIndex + 1)/\(input.questions.count)")
+                                        .font(T3Typography.supportingStrong.monospacedDigit())
+                                        .foregroundStyle(T3Colors.textTertiary)
+                                }
+
+                                Button {
+                                    isCollapsed = true
+                                } label: {
+                                    Image(systemName: "chevron.down")
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(T3Colors.textSecondary)
+                                        .frame(width: 30, height: 30)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .accessibilityLabel("Collapse question")
+                                .accessibilityIdentifier("user-input-panel-collapse")
+                            }
 
                         Text((try? AttributedString(
                             markdown: question.question,
@@ -379,6 +487,7 @@ struct FeatureComposerUserInputPanel: View {
                     .padding(.horizontal, 10)
                     .padding(.top, 9)
                     .padding(.bottom, 11)
+                    }
                 }
                 .disabled(isResponding || isSubmittingAnswer)
                 .opacity(isResponding || isSubmittingAnswer ? 0.56 : 1)
@@ -390,6 +499,7 @@ struct FeatureComposerUserInputPanel: View {
             restoredInputID = nil
             attachmentsByQuestionID = [:]
             draftError = nil
+            isCollapsed = false
         }
         .task(id: input.id) {
             let requestID = input.id

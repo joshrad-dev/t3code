@@ -404,6 +404,24 @@ struct FeatureKeyboardCommandsTests {
         dispatcher.search(">settings")
         #expect(queries == ["message text", ""])
     }
+
+    @Test
+    func threadShortcutsExposeFocusComposerStopRunAndTogglePlanMode() {
+        let shortcuts = FeatureKeyboardShortcut.available(
+            in: .init(enabledCommands: [.focusComposer, .stopRun, .togglePlanMode]),
+            isPad: true
+        )
+        let byCommand = Dictionary(uniqueKeysWithValues: shortcuts.map { ($0.command, ($0.input, $0.modifiers)) })
+        #expect(byCommand[.focusComposer]?.0 == "l")
+        #expect(byCommand[.focusComposer]?.1 == .command)
+        #expect(byCommand[.stopRun]?.0 == ".")
+        #expect(byCommand[.stopRun]?.1 == .command)
+        #expect(byCommand[.togglePlanMode]?.0 == "p")
+        #expect(byCommand[.togglePlanMode]?.1 == [.command, .shift])
+        #expect(FeatureKeyboardCommand.paletteActions.contains(.focusComposer))
+        #expect(FeatureKeyboardCommand.paletteActions.contains(.stopRun))
+        #expect(FeatureKeyboardCommand.paletteActions.contains(.togglePlanMode))
+    }
 }
 
 @MainActor

@@ -321,31 +321,86 @@ final class NativeFeatureClient: FeatureClient, FeatureDeviceManaging,
         }
         let sessionGeneration = environmentGeneration
         let selectedRoute = activeThreadID.flatMap { try? threadRoute(for: $0) }
-        detailWasSynchronized = false
-        activeDetailConnectionID = nil
-        for id in threadResumeStates.keys {
-            threadResumeStates[id]?.wasSynchronized = false
-        }
-        if let selectedRoute {
-            retainActiveThread()
-            continuation.yield(.threadSync(id: selectedRoute.uiID, state: .catchingUp))
-        }
+
         // Only wake the inbox connection and the selected thread's computer.
         // Other saved computers must not delay foreground recovery.
+        var keptHotClientIDs: Set<ObjectIdentifier> = []
         if reconnect {
             var wakingClients: [T3Client] = []
             if let client { wakingClients.append(client) }
             if let selectedRoute, !wakingClients.contains(where: { $0 === selectedRoute.client }) {
                 wakingClients.append(selectedRoute.client)
             }
-            await withTaskGroup(of: Void.self) { group in
-                for client in wakingClients { group.addTask { await client.reconnect() } }
+            var probeFlags: [ObjectIdentifier: Bool] = [:]
+            for wakingClient in wakingClients {
+                probeFlags[ObjectIdentifier(wakingClient)] =
+                    threadCapabilities(for: wakingClient.environment)?.supportsConnectionProbe == true
+            }
+            keptHotClientIDs = await withTaskGroup(
+                of: ObjectIdentifier?.self,
+                returning: Set<ObjectIdentifier>.self
+            ) { group in
+                for wakingClient in wakingClients {
+                    let clientID = ObjectIdentifier(wakingClient)
+                    let cachedSupportsProbe = probeFlags[clientID] == true
+                    group.addTask {
+                        let supportsProbe: Bool
+                        if cachedSupportsProbe {
+                            supportsProbe = true
+                        } else {
+                            supportsProbe = await wakingClient.currentCapabilities()?.supportsConnectionProbe == true
+                        }
+                        if supportsProbe, await wakingClient.liveConnectionActive() {
+                            do {
+                                try await wakingClient.probe(timeout: .seconds(2))
+                                return clientID
+                            } catch {
+                                await wakingClient.reconnect()
+                                return nil
+                            }
+                        }
+                        await wakingClient.reconnect()
+                        return nil
+                    }
+                }
+                var kept: Set<ObjectIdentifier> = []
+                for await keptID in group {
+                    if let keptID { kept.insert(keptID) }
+                }
+                return kept
             }
         }
         guard sessionGeneration == environmentGeneration else { return }
-        if let client { startPolling(client) }
+
+        let activeClientHot = client.map { keptHotClientIDs.contains(ObjectIdentifier($0)) } ?? false
+        let selectedRouteHot = selectedRoute.map { keptHotClientIDs.contains(ObjectIdentifier($0.client)) } ?? false
+        let keepSelectedDetailHot = selectedRouteHot && detailStreamTask != nil && detailWasSynchronized
+
+        if !keepSelectedDetailHot {
+            detailWasSynchronized = false
+            activeDetailConnectionID = nil
+            for id in threadResumeStates.keys {
+                threadResumeStates[id]?.wasSynchronized = false
+            }
+            if let selectedRoute {
+                retainActiveThread()
+                continuation.yield(.threadSync(id: selectedRoute.uiID, state: .catchingUp))
+            }
+        } else {
+            for id in threadResumeStates.keys where id != selectedRoute?.uiID {
+                threadResumeStates[id]?.wasSynchronized = false
+            }
+            if selectedRoute != nil {
+                retainActiveThread()
+            }
+        }
+
+        if let client, !activeClientHot || pollingTask == nil {
+            startPolling(client)
+        }
         if let selectedRoute, activeThreadID == selectedRoute.uiID,
-           isKnownClient(selectedRoute.client, environmentID: selectedRoute.environmentID, generation: sessionGeneration) {
+           isKnownClient(selectedRoute.client, environmentID: selectedRoute.environmentID, generation: sessionGeneration),
+           !keepSelectedDetailHot {
             resetDetailRefresh()
             resetDetailStream()
             startDetailStream(selectedRoute)
@@ -2793,6 +2848,65 @@ final class NativeFeatureClient: FeatureClient, FeatureDeviceManaging,
         try await requireScope("orchestration:operate", client: route.client)
         _ = try await route.client.interrupt(threadID: route.wireID)
         try? await refresh(client: route.client)
+    }
+
+    func forceStopThread(threadID: String) async throws {
+        let route = try threadRoute(for: threadID)
+        try await requireScope("orchestration:operate", client: route.client)
+        let runID = activeRunID(for: route)
+        do {
+            try await route.client.forceStopThread(threadID: route.wireID, runID: runID)
+        } catch {
+            guard T3Client.isUnsupportedRPCMethod(error, method: "orchestration.forceStopThread") else {
+                throw error
+            }
+            _ = try await route.client.interrupt(threadID: route.wireID)
+        }
+        try? await refresh(client: route.client)
+    }
+
+    func promptSuggestions(threadID: String) -> AsyncStream<FeaturePromptSuggestion?> {
+        AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            let task = Task { @MainActor [weak self] in
+                guard let self, let route = try? self.threadRoute(for: threadID) else {
+                    continuation.finish()
+                    return
+                }
+                do {
+                    let stream = try await route.client.promptSuggestions(threadID: route.wireID)
+                    for try await suggestion in stream {
+                        try Task.checkCancellation()
+                        continuation.yield(
+                            suggestion.map {
+                                FeaturePromptSuggestion(runID: $0.runId, text: $0.text)
+                            }
+                        )
+                    }
+                } catch {
+                    continuation.yield(nil)
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    private func activeRunID(for route: NativeThreadRoute) -> String? {
+        if activeThreadID == route.uiID,
+           let turnID = activeRawThread?.session?.activeTurnId,
+           !turnID.isEmpty {
+            return turnID
+        }
+        if let thread = shellsByEnvironmentID[route.environmentID]?.threads
+            .first(where: { $0.id == route.wireID }) {
+            if let runID = thread.v2Lifecycle?.activeRunID, !runID.isEmpty {
+                return runID
+            }
+            if let turnID = thread.session?.activeTurnId, !turnID.isEmpty {
+                return turnID
+            }
+        }
+        return nil
     }
 
     func canRewindConversation(threadID: String, messageID: String) -> Bool {

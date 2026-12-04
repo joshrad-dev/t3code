@@ -17,6 +17,7 @@ actor OrchestrationV2Client {
     private var commandTasks: [String: Task<DispatchResult, Error>] = [:]
     private var commandResults: [String: DispatchResult] = [:]
     private var completedCommandIDs: [String] = []
+    private var lastHTTPShellSequence: Int?
 
     init(environment: Environment, api: EnvironmentAPI, rpc: WebSocketRPCClient) {
         self.environment = environment
@@ -29,6 +30,7 @@ actor OrchestrationV2Client {
             path: "/api/orchestration/shell", environment: environment,
             timeoutInterval: timeoutInterval, as: OrchestrationV2ShellSnapshot.self
         )
+        lastHTTPShellSequence = snapshot.snapshotSequence
         return try OrchestrationV2Presentation.shellSnapshot(snapshot)
     }
 
@@ -82,7 +84,9 @@ actor OrchestrationV2Client {
             return displaySnapshot(current)
         }
         let snapshot = try await api.orchestrationV2Snapshot(
-            path: path + "/bounded", environment: environment, timeoutInterval: timeoutInterval,
+            path: path + "/bounded", environment: environment,
+            queryItems: [URLQueryItem(name: "compactTurnItems", value: "1")],
+            timeoutInterval: timeoutInterval,
             as: OrchestrationV2ThreadSnapshot.self
         )
         let state = try OrchestrationV2ThreadState(decoded: snapshot)
@@ -122,7 +126,16 @@ actor OrchestrationV2Client {
         after sequence: Int?, reconnect: Bool
     ) async -> AsyncThrowingStream<[ShellStreamItem], Error> {
         var payload: [String: JSONValue] = ["requestCompletionMarker": .bool(true)]
-        if let sequence { payload["afterSequence"] = .number(Double(sequence)) }
+        if let sequence {
+            payload["afterSequence"] = .number(Double(sequence))
+            // Only held/prior cursors request HTTP fallback; a sequence just loaded over HTTP
+            // falls back to the socket snapshot so a busy server cannot loop on snapshot-required.
+            if sequence != lastHTTPShellSequence {
+                payload["httpSnapshotFallback"] = .bool(true)
+            } else {
+                lastHTTPShellSequence = nil
+            }
+        }
         let source = await rpc.subscribeBatches(
             "orchestration.subscribeShell", payload: .object(payload),
             reconnect: reconnect, as: JSONValue.self
@@ -154,6 +167,7 @@ actor OrchestrationV2Client {
         var payload: [String: JSONValue] = [
             "threadId": .string(threadID), "requestCompletionMarker": .bool(true),
             "acceptBoundedSnapshot": .bool(true),
+            "acceptCompactTurnItems": .bool(true),
         ]
         // The retained projection owns replay; display caches never provide a cursor.
         if let state = states[threadID], sequence != nil {
@@ -184,6 +198,37 @@ actor OrchestrationV2Client {
             continuation.onTermination = { _ in task.cancel() }
         }
         return (events, source.connectionID)
+    }
+
+    func promptSuggestions(
+        threadID: String
+    ) async throws -> AsyncThrowingStream<OrchestrationV2PromptSuggestion?, Error> {
+        let source = await rpc.subscribe(
+            "orchestration.subscribePromptSuggestion",
+            payload: .object(["threadId": .string(threadID)]),
+            reconnect: true,
+            as: JSONValue.self
+        )
+        return AsyncThrowingStream(bufferingPolicy: .bufferingNewest(8)) { continuation in
+            let task = Task {
+                do {
+                    for try await raw in source {
+                        try Task.checkCancellation()
+                        let value: OrchestrationV2PromptSuggestion? =
+                            raw == .null ? nil : try raw.decode(OrchestrationV2PromptSuggestion.self)
+                        continuation.yield(value)
+                    }
+                    continuation.finish()
+                } catch { continuation.finish(throwing: error) }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    func forceStopThread(threadID: String, runID: String? = nil) async throws {
+        var payload: [String: JSONValue] = ["threadId": .string(threadID)]
+        if let runID { payload["runId"] = .string(runID) }
+        try await rpc.request("orchestration.forceStopThread", payload: .object(payload))
     }
 
     private func consume(_ batch: [JSONValue], threadID: String) throws -> [ThreadStreamItem] {

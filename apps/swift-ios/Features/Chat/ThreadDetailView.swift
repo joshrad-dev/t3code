@@ -67,6 +67,7 @@ public struct ThreadDetailView: View {
     @State private var pendingWorkspaceAction: (@MainActor () -> Void)?
     @State private var rootNavigationDismissal = FeatureRootNavigationDismissal()
     @State private var branchPullRequest: FeaturePullRequest?
+    @State private var sourceControlChangedFileCount = 0
     @State private var showsLinkPullRequest = false
     @State private var showsLinkedPullRequests = false
     @State private var pullRequestURL = ""
@@ -135,7 +136,7 @@ public struct ThreadDetailView: View {
             id: "thread:\(thread.id)",
             isActive: scenePhase == .active && toolSurface == nil && !showsAgents
                 && !showsThreadQueue && !showsLinkedPullRequests && customSnooze == nil && linkedMediaPreview == nil,
-            enabledCommands: [.files, .terminal, .review, .copyThreadReference],
+            enabledCommands: threadKeyboardCommands,
             onCommand: performThreadKeyboardCommand
         )
         .sheet(isPresented: $showsLinkedPullRequests, onDismiss: threadPresentationDidDismiss) {
@@ -414,8 +415,15 @@ public struct ThreadDetailView: View {
             onToolDestinationChange(surface?.destination)
         }
         .onAppear { updateVisibleThread() }
-        .task(id: pullRequestObservationID) {
-            await observeThreadPullRequest()
+        .task(id: sourceControlObservationID) {
+            await observeThreadSourceControl()
+        }
+        .task(id: promptSuggestionObservationID) {
+            guard scenePhase == .active, isPresentedThread, threadConnectionState == .connected else {
+                model.stopObservingPromptSuggestions(threadID: thread.id)
+                return
+            }
+            model.observePromptSuggestions(threadID: thread.id)
         }
         .task(id: scenePhase == .active ? FeatureThreadVisitRequest(
             observation: FeatureThreadVisitObservation(thread: currentThread), connection: threadConnectionState
@@ -519,7 +527,12 @@ public struct ThreadDetailView: View {
             ToolbarItem(placement: .principal) {
                 threadHeaderTitle
             }
-            ToolbarItem(placement: .primaryAction) {
+            FeatureThreadToolsToolbar(
+                changedFileCount: sourceControlChangedFileCount,
+                isCompact: horizontalSizeClass == .compact,
+                open: presentTool
+            )
+            ToolbarItem(placement: .navigationBarTrailing) {
                 threadActionsMenu
             }
         }
@@ -985,6 +998,10 @@ public struct ThreadDetailView: View {
                     if execution.canStopThread {
                         Button("Stop", systemImage: "stop.fill", action: stopThreadWork)
                             .disabled(!queueControlsAvailable || isUpdatingQueue)
+                        Button(role: .destructive, action: forceStopThreadWork) {
+                            Label("Force stop", systemImage: "xmark.octagon.fill")
+                        }
+                        .disabled(!queueControlsAvailable || isUpdatingQueue)
                     }
                 }
                 Button(action: reloadThread) {
@@ -1086,24 +1103,38 @@ public struct ThreadDetailView: View {
         currentThread.pullRequestObservationIdentity
     }
 
-    /// Follows the branch pull request for a thread with no linked one.
-    /// Linked pull requests resolve from the thread itself.
-    @MainActor
-    private func observeThreadPullRequest() async {
-        branchPullRequest = nil
-        guard pullRequestObservationID != nil,
-              currentThread.pullRequests?.isEmpty ?? true else {
-            return
-        }
-        if currentThread.effectivePullRequest != nil, currentThread.environmentID != nil {
-            return
-        }
+    private var sourceControlObservationID: String {
+        "\(thread.id):\(pullRequestObservationID ?? ""):\(threadConnectionState == .connected):\(scenePhase == .active)"
+    }
 
-        for await status in model.client.sourceControlStatusEvents(threadID: thread.id) {
+    private var promptSuggestionObservationID: String {
+        "\(thread.id):\(isPresentedThread):\(threadConnectionState == .connected):\(scenePhase == .active)"
+    }
+
+    /// Observes passive source-control status for the toolbar changed-file count
+    /// badge and for the branch PR when the thread has no linked PR.
+    @MainActor
+    private func observeThreadSourceControl() async {
+        branchPullRequest = nil
+        sourceControlChangedFileCount = 0
+        guard scenePhase == .active, threadConnectionState == .connected else {
+            return
+        }
+        let tracksBranchPullRequest = pullRequestObservationID != nil
+            && (currentThread.pullRequests?.isEmpty ?? true)
+            && !(currentThread.effectivePullRequest != nil && currentThread.environmentID != nil)
+
+        for await status in model.client.sourceControlStatusEvents(threadID: thread.id, intent: .passive) {
             guard !Task.isCancelled else { return }
-            let next = status.branch == currentThread.branch ? status.pullRequest : nil
-            if next != branchPullRequest {
-                branchPullRequest = next
+            let changedCount = status.isRepository ? status.files.count : 0
+            if changedCount != sourceControlChangedFileCount {
+                sourceControlChangedFileCount = changedCount
+            }
+            if tracksBranchPullRequest {
+                let next = status.branch == currentThread.branch ? status.pullRequest : nil
+                if next != branchPullRequest {
+                    branchPullRequest = next
+                }
             }
         }
     }
@@ -1177,6 +1208,16 @@ public struct ThreadDetailView: View {
         }
     }
 
+    private func forceStopThreadWork() {
+        Task { await model.forceStopThread(threadID: thread.id) }
+    }
+
+    private func applyPromptSuggestion(_ suggestion: FeaturePromptSuggestion) {
+        draft = suggestion.text
+        model.clearPromptSuggestion(threadID: thread.id)
+        composerFocused = true
+    }
+
     @ViewBuilder
     private var providerGoalStatus: some View {
         if let goal = currentThread.goal {
@@ -1223,13 +1264,18 @@ public struct ThreadDetailView: View {
                         Image(systemName: "chevron.up")
                     }
                     .font(T3Typography.control)
-                    .foregroundStyle(Color.white)
+                    .foregroundStyle(T3Colors.textPrimary)
                     .frame(minHeight: T3Metrics.minimumTapTarget)
                     .padding(.horizontal, 18)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .background(Color.black)
+                .background(T3Colors.surfaceRaised)
+                .overlay(alignment: .top) {
+                    Rectangle()
+                        .fill(T3Colors.border)
+                        .frame(height: 1)
+                }
                 .accessibilityIdentifier("thread-queue-open")
             }
         }
@@ -1475,6 +1521,7 @@ public struct ThreadDetailView: View {
                         focused: $composerFocused,
                         onSend: { send() },
                         onStop: stopThreadWork,
+                        forceExpanded: horizontalSizeClass == .regular,
                         pendingApprovals: detail.approvals,
                         pendingUserInputs: detail.userInputs,
                         resolvingRequestIDs: model.resolvingRequestIDs,
@@ -1509,6 +1556,13 @@ public struct ThreadDetailView: View {
                         followUpBehavior: model.snapshotExceptThreads.settings.followUpBehavior,
                         interactionMode: effectiveInteractionMode,
                         onInteractionModeChange: queuedEdit == nil ? { draftInteractionMode = $0 } : nil,
+                        runtimeMode: queuedEdit == nil ? effectiveRuntimeMode : nil,
+                        runtimeModeChoices: runtimeModeChoices,
+                        onRuntimeModeChange: queuedEdit == nil ? { draftRuntimeMode = $0 } : nil,
+                        promptSuggestion: queuedEdit == nil ? model.promptSuggestionsByThreadID[thread.id] : nil,
+                        onApplyPromptSuggestion: applyPromptSuggestion,
+                        onDismissPromptSuggestion: { model.clearPromptSuggestion(threadID: thread.id) },
+                        onForceStop: forceStopThreadWork,
                         isSendEnabled: canSubmitComposer,
                         composerEnterBehavior: model.snapshotExceptThreads.settings.composerEnterBehavior,
                         retainedAttachmentCount: queuedEdit?.existingAttachments.count ?? 0,
@@ -1791,6 +1845,7 @@ public struct ThreadDetailView: View {
         guard delivery == .auto || (delivery == .queue && model.client is any FeatureMessageDeliveryManaging)
             || messageDeliveries.contains(delivery) else { return }
         let message = draft
+        model.clearPromptSuggestion(threadID: thread.id)
         let pendingContext = composerContext
         let pendingSelection = selection ?? currentSelection
         let pendingRuntimeMode = effectiveRuntimeMode
@@ -2297,6 +2352,22 @@ public struct ThreadDetailView: View {
         try await client.updateThreadRecovery(threadID: thread.id, action: action)
     }
 
+    private var threadKeyboardCommands: Set<FeatureKeyboardCommand> {
+        var commands: Set<FeatureKeyboardCommand> = [.files, .terminal, .review, .copyThreadReference]
+        if detail?.execution?.isReadOnly != true {
+            commands.insert(.focusComposer)
+            if queuedEdit == nil {
+                commands.insert(.togglePlanMode)
+            }
+        }
+        let canStop = detail?.execution.map { $0.canStopThread && queueControlsAvailable }
+            ?? (currentThread.state == .working || currentThread.state == .queued || isCompacting)
+        if canStop {
+            commands.insert(.stopRun)
+        }
+        return commands
+    }
+
     private func performThreadKeyboardCommand(_ command: FeatureKeyboardCommand) {
         switch command {
         case .files: presentTool(.files)
@@ -2306,6 +2377,17 @@ public struct ThreadDetailView: View {
         case .copyThreadReference:
             UIPasteboard.general.string = currentPullRequest?.url.absoluteString
                 ?? currentThread.wireID ?? currentThread.id
+        case .focusComposer:
+            composerFocused = true
+        case .stopRun:
+            stopThreadWork()
+        case .togglePlanMode:
+            guard queuedEdit == nil, detail?.execution?.isReadOnly != true else { return }
+            let allowsPlan = threadProviders.first {
+                $0.id == (selection ?? currentSelection)?.providerID
+            }?.showInteractionModeToggle != false
+            guard allowsPlan else { return }
+            draftInteractionMode = effectiveInteractionMode == .plan ? .standard : .plan
         default: break
         }
     }
@@ -2396,6 +2478,10 @@ public struct ThreadDetailView: View {
     }
 
     private func scheduleDraftSave() {
+        if !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           model.promptSuggestionsByThreadID[thread.id] != nil {
+            model.clearPromptSuggestion(threadID: thread.id)
+        }
         persistComposerDraft(debounced: true)
     }
 
@@ -2690,7 +2776,7 @@ private struct FeatureThreadToolRequest: Hashable {
     let requestID: UUID?
 }
 
-private enum FeatureThreadToolSurface: Identifiable, Equatable {
+enum FeatureThreadToolSurface: Identifiable, Equatable {
     case files
     case file(String, line: Int?)
     case review
@@ -4722,15 +4808,17 @@ struct FeatureMessageView: View {
                             Text(message.text).font(T3Typography.tool).textSelection(.enabled)
                         }
                     } else if !message.text.isEmpty {
-                        MarkdownMessageView(
-                            renderedText,
-                            isStreaming: message.state == .streaming,
-                            imageContext: imageContext,
-                            skills: skills,
-                            clipboardSource: clipboardSource,
-                            messageContext: message.context,
-                            copyText: message.text
-                        )
+                        FeatureCollapsibleUserMessage(text: message.text) {
+                            MarkdownMessageView(
+                                renderedText,
+                                isStreaming: message.state == .streaming,
+                                imageContext: imageContext,
+                                skills: skills,
+                                clipboardSource: clipboardSource,
+                                messageContext: message.context,
+                                copyText: message.text
+                            )
+                        }
                     }
                     if message.v2Timeline != nil {
                         Text(message.createdAt, format: .dateTime.hour().minute())
@@ -4781,11 +4869,24 @@ struct FeatureMessageView: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .accessibilityIdentifier("message-\(message.id)")
-            if let source = message.v2Timeline, source.itemType == "assistant_message",
-               message.state != .streaming, source.status == "completed" {
-                Text(NativeTimestampParser.parse(source.updatedAt) ?? message.createdAt, format: .dateTime.hour().minute())
-                    .font(T3Typography.supporting)
-                    .foregroundStyle(T3Colors.textTertiary)
+            if message.state != .streaming {
+                let showsTimestamp = message.v2Timeline.map {
+                    $0.itemType == "assistant_message" && $0.status == "completed"
+                } == true
+                let showsCopy = !message.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                if showsTimestamp || showsCopy {
+                    HStack(spacing: 12) {
+                        if showsTimestamp, let source = message.v2Timeline {
+                            Text(NativeTimestampParser.parse(source.updatedAt) ?? message.createdAt, format: .dateTime.hour().minute())
+                                .font(T3Typography.supporting)
+                                .foregroundStyle(T3Colors.textTertiary)
+                        }
+                        if showsCopy {
+                            FeatureInlineCopyButton(text: message.text)
+                        }
+                    }
+                    .padding(.top, 4)
+                }
             }
         case .tool:
             if let items = message.v2WorkItems, items.count == 1, let item = items.first,
@@ -4861,6 +4962,140 @@ struct FeatureMessageView: View {
         return [message.text, attachmentSummary]
             .filter { !$0.isEmpty }
             .joined(separator: ", ")
+    }
+}
+
+enum FeatureCollapsibleUserMessagePolicy {
+    static let foldedHeight: CGFloat = 176
+    static let foldThreshold: CGFloat = foldedHeight * 2
+
+    /// Short messages skip layout measurement during transcript scrolling.
+    static func mayExceedThreshold(_ text: String) -> Bool {
+        if text.count > 240 { return true }
+        var newlineCount = 0
+        for character in text where character == "\n" {
+            newlineCount += 1
+            if newlineCount >= 6 { return true }
+        }
+        return false
+    }
+
+    static func shouldFold(measuredHeight: CGFloat) -> Bool {
+        measuredHeight > foldThreshold
+    }
+}
+
+private struct FeatureCollapsibleUserMessage<Content: View>: View {
+    let text: String
+    @ViewBuilder let content: () -> Content
+    @State private var measuredHeight: CGFloat = 0
+    @State private var isExpanded = false
+
+    private var canFold: Bool {
+        FeatureCollapsibleUserMessagePolicy.shouldFold(measuredHeight: measuredHeight)
+    }
+
+    private var isFolded: Bool {
+        canFold && !isExpanded
+    }
+
+    var body: some View {
+        if FeatureCollapsibleUserMessagePolicy.mayExceedThreshold(text) {
+            VStack(alignment: .leading, spacing: 6) {
+                content()
+                    .fixedSize(horizontal: false, vertical: true)
+                    .background {
+                        GeometryReader { proxy in
+                            Color.clear
+                                .onAppear {
+                                    updateMeasuredHeight(proxy.size.height)
+                                }
+                                .t3OnChange(of: proxy.size.height) { _, next in
+                                    updateMeasuredHeight(next)
+                                }
+                        }
+                    }
+                    .frame(
+                        maxHeight: isFolded ? FeatureCollapsibleUserMessagePolicy.foldedHeight : nil,
+                        alignment: .top
+                    )
+                    .clipped()
+                    .mask {
+                        if isFolded {
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .black, location: 0),
+                                    .init(color: .black, location: 0.7),
+                                    .init(color: .clear, location: 1),
+                                ],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        } else {
+                            Color.black
+                        }
+                    }
+
+                if canFold {
+                    Button {
+                        isExpanded.toggle()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(isExpanded ? "Show less" : "Show full message")
+                            Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                                .font(.system(size: 10, weight: .semibold))
+                        }
+                        .font(T3Typography.supportingStrong)
+                        .foregroundStyle(T3Colors.accent)
+                        .frame(minHeight: 28)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("user-message-fold-toggle")
+                }
+            }
+        } else {
+            content()
+        }
+    }
+
+    private func updateMeasuredHeight(_ next: CGFloat) {
+        if abs(next - measuredHeight) > 1 {
+            measuredHeight = next
+        }
+    }
+}
+
+private struct FeatureInlineCopyButton: View {
+    let text: String
+    @State private var didCopy = false
+    @State private var resetTask: Task<Void, Never>?
+
+    var body: some View {
+        Button {
+            UIPasteboard.general.string = text
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            didCopy = true
+            resetTask?.cancel()
+            resetTask = Task {
+                try? await Task.sleep(for: .seconds(1.6))
+                guard !Task.isCancelled else { return }
+                didCopy = false
+            }
+        } label: {
+            Label(didCopy ? "Copied" : "Copy", systemImage: didCopy ? "checkmark" : "doc.on.doc")
+                .font(T3Typography.supporting)
+                .foregroundStyle(didCopy ? T3Colors.success : T3Colors.textTertiary)
+                .frame(minHeight: 28)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(didCopy ? "Copied message" : "Copy message")
+        .accessibilityIdentifier("assistant-message-copy")
+        .onDisappear {
+            resetTask?.cancel()
+            resetTask = nil
+        }
     }
 }
 

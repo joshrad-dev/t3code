@@ -104,6 +104,8 @@ public protocol FeatureClient: AnyObject {
         context: OrchestrationMessageContext?
     ) async throws
     func cancelTurn(threadID: String) async throws
+    func forceStopThread(threadID: String) async throws
+    func promptSuggestions(threadID: String) -> AsyncStream<FeaturePromptSuggestion?>
     func restartAgentSession(threadID: String) async throws
     func canRewindConversation(threadID: String, messageID: String) -> Bool
     /// Returns only after provider history is rewound. Attachment bytes are copied first.
@@ -320,6 +322,14 @@ public extension FeatureClient {
     /// Warm-cache read. The requirement takes `fresh:`; this is the common call.
     func loadThread(id: String) async throws -> FeatureThreadDetail {
         try await loadThread(id: id, fresh: false)
+    }
+
+    func forceStopThread(threadID: String) async throws {
+        try await cancelTurn(threadID: threadID)
+    }
+
+    func promptSuggestions(threadID: String) -> AsyncStream<FeaturePromptSuggestion?> {
+        AsyncStream { $0.finish() }
     }
 
     func usageSummaryUpdates(

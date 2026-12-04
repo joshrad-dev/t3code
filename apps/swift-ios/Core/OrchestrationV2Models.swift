@@ -1109,6 +1109,16 @@ public struct OrchestrationV2ProjectedTurnItem: Codable, Equatable, Sendable, Id
     public var isLocal: Bool { visibility == "local" }
 }
 
+public struct OrchestrationV2PromptSuggestion: Codable, Equatable, Sendable {
+    public let runId: String
+    public let text: String
+
+    public init(runId: String, text: String) {
+        self.runId = runId
+        self.text = text
+    }
+}
+
 public struct OrchestrationV2ThreadSnapshot: Decodable, Sendable {
     public let snapshotSequence: Int
     public let projection: OrchestrationV2ThreadProjection
@@ -1116,6 +1126,7 @@ public struct OrchestrationV2ThreadSnapshot: Decodable, Sendable {
     public let hasMoreHistory: Bool?
     public let latestLocalTurnOrdinal: Int?
     public let payloadBudgetExceeded: Bool?
+    public let turnItemsOmitLocalVisible: Bool?
 }
 
 public struct OrchestrationV2ThreadHistoryPage: Decodable, Sendable {

@@ -34,6 +34,39 @@ struct FeatureRootModelTests {
     }
 
     @Test
+    func forceStopAndPromptSuggestionsLifecycle() async {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = FeatureOutboxStore(fileURL: directory.appendingPathComponent("outbox.json"))
+        let client = FeatureClientStub()
+        let pair = AsyncStream<FeaturePromptSuggestion?>.makeStream()
+        client.promptSuggestionStream = pair.stream
+        let model = FeatureRootModel(client: client, outboxStore: store)
+
+        model.observePromptSuggestions(threadID: "thread-1")
+        await waitForChange(model.$promptSuggestionsByThreadID) {
+            pair.continuation.yield(.init(runID: "run-1", text: "  Run tests  "))
+        }
+        #expect(model.promptSuggestionsByThreadID["thread-1"] == .init(runID: "run-1", text: "Run tests"))
+
+        model.clearPromptSuggestion(threadID: "thread-1")
+        #expect(model.promptSuggestionsByThreadID["thread-1"] == nil)
+
+        await waitForChange(model.$promptSuggestionsByThreadID) {
+            pair.continuation.yield(.init(runID: "run-2", text: "Check git diff"))
+        }
+        #expect(model.promptSuggestionsByThreadID["thread-1"] == .init(runID: "run-2", text: "Check git diff"))
+
+        model.releaseThread("thread-1")
+        #expect(model.promptSuggestionsByThreadID["thread-1"] == nil)
+        pair.continuation.finish()
+
+        await model.forceStopThread(threadID: "thread-1")
+        #expect(client.forceStopCallCount == 1)
+        #expect(client.cancelTurnCallCount == 0)
+    }
+
+    @Test
     func detailMergeTakesIncomingValuesAndNormalizesCompaction() {
         let thread = FeatureThread(id: "thread", projectID: "project", title: "Task")
         let kept = FeatureMessage(id: "user", role: .user, text: "Build the app")
@@ -3770,6 +3803,8 @@ private class FeatureClientStub: FeatureClient, T3ConnectCapable {
     var sentRuntimeModes: [FeatureRuntimeMode] = []
     var setRuntimeModeCalls: [FeatureRuntimeMode] = []
     var cancelTurnCallCount = 0
+    var forceStopCallCount = 0
+    var promptSuggestionStream: AsyncStream<FeaturePromptSuggestion?>?
     var signOutCallCount = 0
     var startTaskError: (any Error)?
     var sendMessageError: (any Error)?
@@ -3959,6 +3994,12 @@ private class FeatureClientStub: FeatureClient, T3ConnectCapable {
 
     func cancelTurn(threadID: String) async throws {
         cancelTurnCallCount += 1
+    }
+    func forceStopThread(threadID: String) async throws {
+        forceStopCallCount += 1
+    }
+    func promptSuggestions(threadID: String) -> AsyncStream<FeaturePromptSuggestion?> {
+        promptSuggestionStream ?? AsyncStream { $0.finish() }
     }
     func setThreadSettled(id: String, settled: Bool) async throws {
         await beforeSettlementReturn?()

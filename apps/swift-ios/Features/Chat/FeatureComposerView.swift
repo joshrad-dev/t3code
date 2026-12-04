@@ -125,6 +125,13 @@ struct FeatureComposerView: View {
     private let followUpBehavior: FeatureFollowUpBehavior
     private let interactionMode: FeatureInteractionMode
     private let onInteractionModeChange: ((FeatureInteractionMode) -> Void)?
+    private let runtimeMode: FeatureRuntimeMode?
+    private let runtimeModeChoices: [FeatureRuntimeMode]
+    private let onRuntimeModeChange: ((FeatureRuntimeMode) -> Void)?
+    private let promptSuggestion: FeaturePromptSuggestion?
+    private let onApplyPromptSuggestion: ((FeaturePromptSuggestion) -> Void)?
+    private let onDismissPromptSuggestion: (() -> Void)?
+    private let onForceStop: (() -> Void)?
     private let isSending: Bool
     private let isSendEnabled: Bool
     private let composerEnterBehavior: FeatureComposerEnterBehavior
@@ -194,6 +201,13 @@ struct FeatureComposerView: View {
         followUpBehavior: FeatureFollowUpBehavior = .queue,
         interactionMode: FeatureInteractionMode = .standard,
         onInteractionModeChange: ((FeatureInteractionMode) -> Void)? = nil,
+        runtimeMode: FeatureRuntimeMode? = nil,
+        runtimeModeChoices: [FeatureRuntimeMode] = [],
+        onRuntimeModeChange: ((FeatureRuntimeMode) -> Void)? = nil,
+        promptSuggestion: FeaturePromptSuggestion? = nil,
+        onApplyPromptSuggestion: ((FeaturePromptSuggestion) -> Void)? = nil,
+        onDismissPromptSuggestion: (() -> Void)? = nil,
+        onForceStop: (() -> Void)? = nil,
         isSendEnabled: Bool = true,
         composerEnterBehavior: FeatureComposerEnterBehavior = .send,
         retainedAttachmentCount: Int = 0,
@@ -226,6 +240,13 @@ struct FeatureComposerView: View {
         self.followUpBehavior = followUpBehavior
         self.interactionMode = interactionMode
         self.onInteractionModeChange = onInteractionModeChange
+        self.runtimeMode = runtimeMode
+        self.runtimeModeChoices = runtimeModeChoices
+        self.onRuntimeModeChange = onRuntimeModeChange
+        self.promptSuggestion = promptSuggestion
+        self.onApplyPromptSuggestion = onApplyPromptSuggestion
+        self.onDismissPromptSuggestion = onDismissPromptSuggestion
+        self.onForceStop = onForceStop
         self.isSending = isSending
         self.isSendEnabled = isSendEnabled
         self.composerEnterBehavior = composerEnterBehavior
@@ -402,8 +423,11 @@ struct FeatureComposerView: View {
     }
 
     private var composerSurface: AnyView {
-        AnyView(VStack(spacing: 0) {
+        AnyView(VStack(spacing: 8) {
             FeatureComposerHandoffPreview(source: handoffSource, selection: resolvedSelection, providers: providers)
+            if showsPromptSuggestion, let promptSuggestion {
+                promptSuggestionBanner(promptSuggestion)
+            }
             composerSurfaceContent
         }
             .frame(maxWidth: T3Metrics.readingWidth)
@@ -619,7 +643,7 @@ struct FeatureComposerView: View {
             HStack(spacing: 8) {
                 composerIntakeControls
             }
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 composerConfigurationControls
             }
             HStack(spacing: 8) {
@@ -665,6 +689,13 @@ struct FeatureComposerView: View {
             onRefresh: onRefreshModels,
             onPresentationChange: handleModelPickerPresentation
         )
+        .padding(.horizontal, 9)
+        .frame(height: 30)
+        .background(T3Colors.subtle, in: Capsule())
+        .overlay {
+            Capsule()
+                .stroke(T3Colors.border, lineWidth: 1)
+        }
         .frame(maxWidth: 220, alignment: .leading)
         .layoutPriority(1)
         .disabled(!isModelSelectionEnabled)
@@ -681,15 +712,88 @@ struct FeatureComposerView: View {
                     }
                 }
             } label: {
-                Text(interactionMode.label)
-                    .font(T3Typography.supporting)
-                    .foregroundStyle(T3Colors.textSecondary)
-                    .frame(minHeight: T3Metrics.minimumTapTarget)
+                HStack(spacing: 4) {
+                    Image(systemName: interactionMode == .plan ? "list.bullet.clipboard" : "hammer")
+                        .font(.system(size: 10, weight: .semibold))
+                        .accessibilityHidden(true)
+                    Text(interactionMode.label)
+                        .lineLimit(1)
+                }
+                .font(T3Typography.supporting)
+                .foregroundStyle(interactionMode == .plan ? T3Colors.accent : T3Colors.textSecondary)
+                .padding(.horizontal, 9)
+                .frame(height: 30)
+                .background(
+                    interactionMode == .plan ? T3Colors.accent.opacity(0.14) : T3Colors.subtle,
+                    in: Capsule()
+                )
+                .overlay {
+                    Capsule()
+                        .stroke(
+                            interactionMode == .plan ? T3Colors.accent.opacity(0.32) : T3Colors.border,
+                            lineWidth: 1
+                        )
+                }
+                .frame(minHeight: T3Metrics.minimumTapTarget)
+                .contentShape(Rectangle())
             }
             .fixedSize(horizontal: true, vertical: false)
             .accessibilityLabel("Interaction mode")
             .accessibilityValue(interactionMode.label)
+            .accessibilityIdentifier("composer-interaction-mode")
         }
+
+        if let runtimeMode, onRuntimeModeChange != nil, !runtimeModeChoices.isEmpty {
+            Menu {
+                if !runtimeModeChoices.contains(runtimeMode) {
+                    Section("Current") {
+                        Button {} label: {
+                            Label(runtimeMode.label, systemImage: "checkmark")
+                        }
+                        .disabled(true)
+                    }
+                }
+                ForEach(runtimeModeChoices, id: \.self) { mode in
+                    Button { onRuntimeModeChange?(mode) } label: {
+                        if runtimeMode == mode {
+                            Label(mode.label, systemImage: "checkmark")
+                        } else {
+                            Text(mode.label)
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: runtimeModeSymbol(runtimeMode))
+                        .font(.system(size: 10, weight: .semibold))
+                        .accessibilityHidden(true)
+                    Text(runtimeMode.label)
+                        .lineLimit(1)
+                }
+                .font(T3Typography.supporting)
+                .foregroundStyle(runtimeMode == .fullAccess ? T3Colors.warning : T3Colors.textSecondary)
+                .padding(.horizontal, 9)
+                .frame(height: 30)
+                .background(
+                    runtimeMode == .fullAccess ? T3Colors.warning.opacity(0.12) : T3Colors.subtle,
+                    in: Capsule()
+                )
+                .overlay {
+                    Capsule()
+                        .stroke(
+                            runtimeMode == .fullAccess ? T3Colors.warning.opacity(0.3) : T3Colors.border,
+                            lineWidth: 1
+                        )
+                }
+                .frame(minHeight: T3Metrics.minimumTapTarget)
+                .contentShape(Rectangle())
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .accessibilityLabel("Permissions")
+            .accessibilityValue(runtimeMode.label)
+            .accessibilityIdentifier("composer-runtime-mode")
+        }
+
         if let traitsControl {
             traitsPicker(traitsControl)
                 .disabled(!isModelSelectionEnabled)
@@ -698,6 +802,15 @@ struct FeatureComposerView: View {
                 .layoutPriority(2)
         }
 
+    }
+
+    private func runtimeModeSymbol(_ mode: FeatureRuntimeMode) -> String {
+        switch mode {
+        case .approvalRequired: "lock.shield"
+        case .autoAcceptEdits: "checkmark.shield"
+        case .automatic: "shield"
+        case .fullAccess: "exclamationmark.shield"
+        }
     }
 
     @ViewBuilder
@@ -710,8 +823,98 @@ struct FeatureComposerView: View {
             FeatureContextMeter(usage: contextUsage)
         }
 
+        if showsDedicatedStopButton {
+            dedicatedStopButton
+        }
+
         submitButton
-            .padding(.leading, 4)
+            .padding(.leading, showsDedicatedStopButton ? 0 : 4)
+    }
+
+    private var showsDedicatedStopButton: Bool {
+        isWorking && !showsStop
+    }
+
+    private var dedicatedStopButton: some View {
+        Button(action: onStop) {
+            Image(systemName: "stop.fill")
+                .font(.system(size: 11, weight: .bold))
+                .foregroundStyle(.white)
+                .frame(width: 34, height: 34)
+                .background(T3Colors.danger, in: Circle())
+                .frame(width: T3Metrics.minimumTapTarget, height: T3Metrics.minimumTapTarget)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(isSending)
+        .opacity(isSending ? 0.3 : 1)
+        .accessibilityLabel("Stop agent")
+        .accessibilityIdentifier("thread-stop-secondary")
+        .contextMenu {
+            if let onForceStop {
+                Button("Force stop", role: .destructive, action: onForceStop)
+            }
+        }
+    }
+
+    private var showsPromptSuggestion: Bool {
+        guard let promptSuggestion, !promptSuggestion.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return false
+        }
+        return textIsEmpty
+            && totalAttachmentCount == 0
+            && !isWorking
+            && !isSending
+            && pendingApprovals.isEmpty
+            && pendingUserInputs.isEmpty
+    }
+
+    private func promptSuggestionBanner(_ suggestion: FeaturePromptSuggestion) -> some View {
+        HStack(spacing: 8) {
+            Button {
+                onApplyPromptSuggestion?(suggestion)
+            } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(T3Colors.accent)
+                    Text(suggestion.text)
+                        .font(T3Typography.supporting)
+                        .foregroundStyle(T3Colors.textPrimary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(T3Colors.accent)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Use suggested prompt: \(suggestion.text)")
+            .accessibilityIdentifier("composer-prompt-suggestion")
+
+            if let onDismissPromptSuggestion {
+                Button(action: onDismissPromptSuggestion) {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(T3Colors.textTertiary)
+                        .frame(width: 28, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Dismiss suggestion")
+                .accessibilityIdentifier("composer-prompt-suggestion-dismiss")
+            }
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 8)
+        .padding(.vertical, 8)
+        .background(T3Colors.surfaceRaised, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .stroke(T3Colors.border, lineWidth: 1)
+        }
     }
 
     private var dismissKeyboardButton: some View {
@@ -878,6 +1081,13 @@ struct FeatureComposerView: View {
         }
         .font(T3Typography.supporting)
         .foregroundStyle(T3Colors.textSecondary)
+        .padding(.horizontal, 9)
+        .frame(height: 30)
+        .background(T3Colors.subtle, in: Capsule())
+        .overlay {
+            Capsule()
+                .stroke(T3Colors.border, lineWidth: 1)
+        }
         .contentShape(Rectangle())
     }
 
@@ -897,7 +1107,9 @@ struct FeatureComposerView: View {
         .accessibilityLabel(submitAccessibilityLabel)
         .accessibilityIdentifier(showsStop ? "thread-stop" : "message-send")
         .contextMenu {
-            if !showsStop, canSend, let onSendWithDelivery {
+            if showsStop, let onForceStop {
+                Button("Force stop", role: .destructive, action: onForceStop)
+            } else if !showsStop, canSend, let onSendWithDelivery {
                 if messageDeliveries.contains(.queue) {
                     Button("Queue") { onSendWithDelivery(.queue) }
                 }

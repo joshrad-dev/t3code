@@ -3,6 +3,7 @@ import UIKit
 enum FeatureKeyboardCommand: Hashable {
     case commandPalette, newTask, focusSearch, back, files, terminal, review
     case copyThreadReference, toggleSidebar, cycleHost
+    case focusComposer, stopRun, togglePlanMode
     /// One-based position in the rendered thread list, including its filters.
     case threadJump(Int)
 
@@ -18,6 +19,9 @@ enum FeatureKeyboardCommand: Hashable {
         case .copyThreadReference: "Copy PR Link or Thread ID"
         case .toggleSidebar: "Toggle Sidebar"
         case .cycleHost: "Next Computer"
+        case .focusComposer: "Focus Composer"
+        case .stopRun: "Stop Agent"
+        case .togglePlanMode: "Toggle Plan Mode"
         case .threadJump(let number): "Go to Thread \(number)"
         }
     }
@@ -34,6 +38,9 @@ enum FeatureKeyboardCommand: Hashable {
         case .copyThreadReference: "copyThreadReference"
         case .toggleSidebar: "toggleSidebar"
         case .cycleHost: "cycleHost"
+        case .focusComposer: "focusComposer"
+        case .stopRun: "stopRun"
+        case .togglePlanMode: "togglePlanMode"
         case .threadJump(let number): "thread.jump.\(number)"
         }
     }
@@ -41,6 +48,7 @@ enum FeatureKeyboardCommand: Hashable {
     static let paletteActions: [Self] = [
         .newTask, .focusSearch, .back, .files, .terminal, .review,
         .copyThreadReference, .toggleSidebar, .cycleHost,
+        .focusComposer, .stopRun, .togglePlanMode,
     ]
 }
 
@@ -77,6 +85,9 @@ struct FeatureKeyboardShortcut {
             .init(command: .copyThreadReference, input: "c", modifiers: [.command, .shift]),
             .init(command: .toggleSidebar, input: "\\", modifiers: .command),
             .init(command: .cycleHost, input: "h", modifiers: [.command, .shift]),
+            .init(command: .focusComposer, input: "l", modifiers: .command),
+            .init(command: .stopRun, input: ".", modifiers: .command),
+            .init(command: .togglePlanMode, input: "p", modifiers: [.command, .shift]),
         ]
         if isPad {
             shortcuts += (1...9).map {

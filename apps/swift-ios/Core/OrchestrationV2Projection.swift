@@ -33,8 +33,17 @@ public struct OrchestrationV2ThreadState: Sendable {
               decoded.hasMoreHistory != true || decoded.historyCursor != nil else {
             throw OrchestrationV2StateError.invalidPayload("snapshot cursor")
         }
-        projection = decoded.projection
-        visibility = V2Visibility(decoded.projection)
+        var restoredProjection = decoded.projection
+        if decoded.turnItemsOmitLocalVisible == true {
+            let local = restoredProjection.visibleTurnItems
+                .filter { $0.isLocal || $0.sourceThreadId == restoredProjection.thread.id }
+                .map(\.item)
+            if !local.isEmpty {
+                restoredProjection.turnItems = local + restoredProjection.turnItems
+            }
+        }
+        projection = restoredProjection
+        visibility = V2Visibility(restoredProjection)
         snapshotSequence = decoded.snapshotSequence
         historyCursor = decoded.historyCursor
         hasMoreHistory = decoded.hasMoreHistory ?? false

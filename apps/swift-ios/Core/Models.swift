@@ -157,6 +157,12 @@ public struct EnvironmentDescriptor: Codable, Equatable, Sendable {
         public var projectProviderInstanceOverrides: Bool? = nil
         public var storageCleanupRun: Bool? = nil
         public var databaseStorage: Bool? = nil
+        public var threadStop: Bool? = nil
+        public var threadForceStop: Bool? = nil
+
+        public var supportsConnectionProbe: Bool { connectionProbe == true }
+        public var supportsThreadStop: Bool { threadStop == true }
+        public var supportsThreadForceStop: Bool { threadForceStop == true }
 
         private enum CodingKeys: String, CodingKey {
             case repositoryIdentity
@@ -188,6 +194,7 @@ public struct EnvironmentDescriptor: Codable, Equatable, Sendable {
             case projectCloneTracking, worktreesDirectory, serverBrowser
             case serverResolvedCommandContext
             case commandOutputStreaming, projectProviderInstanceOverrides, storageCleanupRun, databaseStorage
+            case threadStop, threadForceStop
         }
 
         public init(from decoder: any Decoder) throws {
@@ -203,6 +210,8 @@ public struct EnvironmentDescriptor: Codable, Equatable, Sendable {
             projectProviderInstanceOverrides = try container.decodeIfPresent(Bool.self, forKey: .projectProviderInstanceOverrides)
             storageCleanupRun = try container.decodeIfPresent(Bool.self, forKey: .storageCleanupRun)
             databaseStorage = try container.decodeIfPresent(Bool.self, forKey: .databaseStorage)
+            threadStop = try container.decodeIfPresent(Bool.self, forKey: .threadStop)
+            threadForceStop = try container.decodeIfPresent(Bool.self, forKey: .threadForceStop)
             projectCloneTracking = try container.decodeIfPresent(Bool.self, forKey: .projectCloneTracking)
             serverResolvedCommandContext = try container.decodeIfPresent(Bool.self, forKey: .serverResolvedCommandContext)
             repositoryIdentity =
