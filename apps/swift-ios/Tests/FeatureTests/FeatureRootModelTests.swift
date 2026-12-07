@@ -67,6 +67,60 @@ struct FeatureRootModelTests {
     }
 
     @Test
+    func sideChatLookupCreationAndVoiceTranscription() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = FeatureOutboxStore(fileURL: directory.appendingPathComponent("outbox.json"))
+        let client = FeatureClientStub()
+        let parent = FeatureThread(id: "env/parent", wireID: "parent", projectID: "proj", title: "Main task")
+        let existingSide = FeatureThread(
+            id: "env/side-1",
+            wireID: "side-1",
+            parentThreadID: "env/parent",
+            isSideChat: true,
+            projectID: "proj",
+            title: "Earlier side",
+            createdAt: Date(timeIntervalSince1970: 100)
+        )
+        let archivedSide = FeatureThread(
+            id: "env/side-archived",
+            wireID: "side-archived",
+            parentThreadID: "env/parent",
+            isSideChat: true,
+            projectID: "proj",
+            title: "Archived side",
+            isArchived: true
+        )
+        client.snapshot = FeatureSnapshot(threads: [parent, existingSide, archivedSide])
+        client.createdSideChat = FeatureThread(
+            id: "env/side-2",
+            wireID: "side-2",
+            parentThreadID: "env/parent",
+            isSideChat: true,
+            projectID: "proj",
+            title: "Follow-up side",
+            createdAt: Date(timeIntervalSince1970: 200)
+        )
+        client.finishEvents()
+
+        let model = FeatureRootModel(client: client, outboxStore: store)
+        await model.start()
+
+        #expect(model.workspaceThreads.map(\.id) == ["env/parent"])
+        #expect(model.sideChats(for: "env/parent").map(\.id) == ["env/side-1"])
+
+        let created = await model.createSideChat(fromThreadID: "env/parent", prompt: "  Check build  ")
+        #expect(created?.id == "env/side-2")
+        #expect(client.createdSideChatPrompts == ["Check build"])
+        #expect(model.sideChats(for: "env/parent").map(\.id) == ["env/side-1", "env/side-2"])
+
+        let transcript = try await model.transcribeVoice(pcmFloat32: Data([1, 2, 3, 4]), environmentID: "env")
+        #expect(transcript == "transcribed text")
+        #expect(client.transcribedVoiceEnvironments == ["env"])
+        await model.disconnect()
+    }
+
+    @Test
     func detailMergeTakesIncomingValuesAndNormalizesCompaction() {
         let thread = FeatureThread(id: "thread", projectID: "project", title: "Task")
         let kept = FeatureMessage(id: "user", role: .user, text: "Build the app")
@@ -3805,6 +3859,9 @@ private class FeatureClientStub: FeatureClient, T3ConnectCapable {
     var cancelTurnCallCount = 0
     var forceStopCallCount = 0
     var promptSuggestionStream: AsyncStream<FeaturePromptSuggestion?>?
+    var createdSideChat: FeatureThread?
+    var createdSideChatPrompts: [String] = []
+    var transcribedVoiceEnvironments: [String?] = []
     var signOutCallCount = 0
     var startTaskError: (any Error)?
     var sendMessageError: (any Error)?
@@ -4000,6 +4057,20 @@ private class FeatureClientStub: FeatureClient, T3ConnectCapable {
     }
     func promptSuggestions(threadID: String) -> AsyncStream<FeaturePromptSuggestion?> {
         promptSuggestionStream ?? AsyncStream { $0.finish() }
+    }
+    func createSideChat(fromThreadID: String, prompt: String) async throws -> FeatureThread {
+        createdSideChatPrompts.append(prompt)
+        return createdSideChat ?? FeatureThread(
+            id: "side",
+            parentThreadID: fromThreadID,
+            isSideChat: true,
+            projectID: "project",
+            title: prompt
+        )
+    }
+    func transcribeVoice(pcmFloat32: Data, environmentID: String?) async throws -> String {
+        transcribedVoiceEnvironments.append(environmentID)
+        return "transcribed text"
     }
     func setThreadSettled(id: String, settled: Bool) async throws {
         await beforeSettlementReturn?()

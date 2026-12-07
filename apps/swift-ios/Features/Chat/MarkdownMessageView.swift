@@ -871,7 +871,8 @@ private struct MarkdownCodeBlockView: View {
                         renderedCode,
                         selectionContext: selectionContext,
                         lineSpacing: 3,
-                        wrapsLines: true
+                        wrapsLines: true,
+                        codeLanguage: language
                     )
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(13)
@@ -881,7 +882,8 @@ private struct MarkdownCodeBlockView: View {
                             renderedCode,
                             selectionContext: selectionContext,
                             lineSpacing: 3,
-                            wrapsLines: false
+                            wrapsLines: false,
+                            codeLanguage: language
                         )
                             .fixedSize(horizontal: true, vertical: true)
                             .padding(13)
@@ -936,31 +938,36 @@ private struct MarkdownInlineText: View {
     let lineSpacing: CGFloat
     let textColor: MarkdownTextColor
     let wrapsLines: Bool
+    let codeLanguage: String?
 
     init(
         _ rendered: MarkdownRenderedInline,
         selectionContext: MarkdownSelectionContext,
         lineSpacing: CGFloat = 0,
         textColor: MarkdownTextColor = .primary,
-        wrapsLines: Bool = true
+        wrapsLines: Bool = true,
+        codeLanguage: String? = nil
     ) {
         self.rendered = rendered
         self.selectionContext = selectionContext
         self.lineSpacing = lineSpacing
         self.textColor = textColor
         self.wrapsLines = wrapsLines
+        self.codeLanguage = codeLanguage
     }
 
     var body: some View {
         if isSelectable {
             MarkdownSelectableText(
                 rendered, selectionContext: selectionContext,
-                lineSpacing: lineSpacing, textColor: textColor, wrapsLines: wrapsLines
+                lineSpacing: lineSpacing, textColor: textColor, wrapsLines: wrapsLines,
+                codeLanguage: codeLanguage
             )
         } else {
             MarkdownCanvasText(
                 rendered: rendered, selectionContext: selectionContext,
-                lineSpacing: lineSpacing, textColor: textColor, wrapsLines: wrapsLines
+                lineSpacing: lineSpacing, textColor: textColor, wrapsLines: wrapsLines,
+                codeLanguage: codeLanguage
             )
         }
     }
@@ -975,6 +982,7 @@ private struct MarkdownCanvasText: UIViewRepresentable {
     let lineSpacing: CGFloat
     let textColor: MarkdownTextColor
     let wrapsLines: Bool
+    let codeLanguage: String?
 
     func makeCoordinator() -> MarkdownSelectableText.Coordinator {
         MarkdownSelectableText.Coordinator()
@@ -995,6 +1003,7 @@ private struct MarkdownCanvasText: UIViewRepresentable {
             textColor: textColor,
             dynamicTypeSize: dynamicTypeSize,
             wrapsLines: wrapsLines,
+            codeLanguage: codeLanguage,
             skills: selectionContext.skills,
             traits: canvas.traitCollection
         )
@@ -1021,19 +1030,22 @@ private struct MarkdownSelectableText: UIViewRepresentable {
     let lineSpacing: CGFloat
     let textColor: MarkdownTextColor
     let wrapsLines: Bool
+    let codeLanguage: String?
 
     init(
         _ rendered: MarkdownRenderedInline,
         selectionContext: MarkdownSelectionContext,
         lineSpacing: CGFloat = 0,
         textColor: MarkdownTextColor = .primary,
-        wrapsLines: Bool = true
+        wrapsLines: Bool = true,
+        codeLanguage: String? = nil
     ) {
         self.rendered = rendered
         self.selectionContext = selectionContext
         self.lineSpacing = lineSpacing
         self.textColor = textColor
         self.wrapsLines = wrapsLines
+        self.codeLanguage = codeLanguage
     }
 
     func makeCoordinator() -> Coordinator {
@@ -1071,6 +1083,7 @@ private struct MarkdownSelectableText: UIViewRepresentable {
             textColor: textColor,
             dynamicTypeSize: dynamicTypeSize,
             wrapsLines: wrapsLines,
+            codeLanguage: codeLanguage,
             skills: selectionContext.skills,
             traits: textView.traitCollection
         )
@@ -1128,6 +1141,7 @@ private struct MarkdownSelectableText: UIViewRepresentable {
             let textColor: MarkdownTextColor
             let dynamicTypeSize: DynamicTypeSize
             let wrapsLines: Bool
+            let codeLanguage: String?
             let skills: [FeatureProviderSkill]
             let userInterfaceStyle: UIUserInterfaceStyle
         }
@@ -1157,6 +1171,7 @@ private struct MarkdownSelectableText: UIViewRepresentable {
             textColor: MarkdownTextColor,
             dynamicTypeSize: DynamicTypeSize,
             wrapsLines: Bool,
+            codeLanguage: String? = nil,
             skills: [FeatureProviderSkill],
             traits: UITraitCollection
         ) -> NSAttributedString {
@@ -1165,6 +1180,7 @@ private struct MarkdownSelectableText: UIViewRepresentable {
                 textColor: textColor,
                 dynamicTypeSize: dynamicTypeSize,
                 wrapsLines: wrapsLines,
+                codeLanguage: codeLanguage,
                 skills: skills,
                 userInterfaceStyle: traits.userInterfaceStyle
             )
@@ -1177,6 +1193,7 @@ private struct MarkdownSelectableText: UIViewRepresentable {
                 foregroundColor: textColor.uiColor,
                 dynamicTypeSize: dynamicTypeSize,
                 wrapsLines: wrapsLines,
+                codeLanguage: codeLanguage,
                 skills: skills,
                 traits: traits
             )
@@ -1320,6 +1337,105 @@ private struct MarkdownSelectableText: UIViewRepresentable {
     }
 }
 
+enum MarkdownCodeSyntaxHighlighter {
+    static let maximumUTF16Length = 120_000
+
+    private final class CachedTokens {
+        let tokens: [T3SyntaxToken]
+        init(_ tokens: [T3SyntaxToken]) { self.tokens = tokens }
+    }
+
+    private nonisolated(unsafe) static let cache: NSCache<NSString, CachedTokens> = {
+        let cache = NSCache<NSString, CachedTokens>()
+        cache.countLimit = 128
+        cache.totalCostLimit = 4 * 1_024 * 1_024
+        return cache
+    }()
+
+    static func tokens(for code: String, language: String?) -> [T3SyntaxToken]? {
+        guard let language,
+              code.utf16.count <= maximumUTF16Length else {
+            return nil
+        }
+        let langID = T3SyntaxHighlighter.shared.languageID(for: language)
+        guard langID != 0 else { return nil }
+        let key = "\(langID):\(code.utf16.count):\(code)" as NSString
+        if let cached = cache.object(forKey: key) {
+            return cached.tokens
+        }
+        let tokens = T3SyntaxHighlighter.shared.tokens(for: code, language: language)
+        cache.setObject(CachedTokens(tokens), forKey: key, cost: max(1, code.utf16.count))
+        return tokens
+    }
+
+    @MainActor
+    static func attributedString(
+        code: String,
+        language: String?,
+        font: UIFont,
+        baseColor: UIColor,
+        lineSpacing: CGFloat,
+        wrapsLines: Bool
+    ) -> NSAttributedString? {
+        guard let tokens = tokens(for: code, language: language) else { return nil }
+        let paragraphStyle = NSMutableParagraphStyle()
+        paragraphStyle.lineSpacing = lineSpacing
+        paragraphStyle.lineBreakMode = wrapsLines ? .byWordWrapping : .byClipping
+
+        let result = NSMutableAttributedString(
+            string: code,
+            attributes: [
+                .font: font,
+                .foregroundColor: baseColor,
+                .paragraphStyle: paragraphStyle,
+            ]
+        )
+        guard !tokens.isEmpty else { return result }
+
+        let italicFont = variantFont(base: font, style: .italic)
+        let boldFont = variantFont(base: font, style: .bold)
+        let boldItalicFont = variantFont(base: font, style: [.bold, .italic])
+        let length = result.length
+
+        for token in tokens {
+            let range = token.range
+            guard range.length > 0, range.location >= 0, range.location + range.length <= length else {
+                continue
+            }
+            if token.tokenID != 0 {
+                result.addAttribute(
+                    .foregroundColor,
+                    value: T3SyntaxHighlighter.uiColor(forTokenID: token.tokenID),
+                    range: range
+                )
+            }
+            if !token.fontStyle.isEmpty {
+                let styled: UIFont? = if token.fontStyle.contains(.bold) && token.fontStyle.contains(.italic) {
+                    boldItalicFont
+                } else if token.fontStyle.contains(.bold) {
+                    boldFont
+                } else if token.fontStyle.contains(.italic) {
+                    italicFont
+                } else {
+                    nil
+                }
+                if let styled {
+                    result.addAttribute(.font, value: styled, range: range)
+                }
+            }
+        }
+        return result
+    }
+
+    private static func variantFont(base: UIFont, style: T3SyntaxFontStyle) -> UIFont? {
+        var traits = base.fontDescriptor.symbolicTraits
+        if style.contains(.bold) { traits.insert(.traitBold) }
+        if style.contains(.italic) { traits.insert(.traitItalic) }
+        guard let descriptor = base.fontDescriptor.withSymbolicTraits(traits) else { return nil }
+        return UIFont(descriptor: descriptor, size: base.pointSize)
+    }
+}
+
 enum MarkdownSelectableTextAttributes {
     @MainActor
     static func make(
@@ -1328,9 +1444,21 @@ enum MarkdownSelectableTextAttributes {
         foregroundColor: UIColor = T3Colors.uiTextPrimary,
         dynamicTypeSize: DynamicTypeSize = .large,
         wrapsLines: Bool = true,
+        codeLanguage: String? = nil,
         skills: [FeatureProviderSkill] = [],
         traits: UITraitCollection = .current
     ) -> NSAttributedString {
+        if rendered.style == .code,
+           let highlighted = MarkdownCodeSyntaxHighlighter.attributedString(
+               code: String(rendered.attributedText.characters),
+               language: codeLanguage,
+               font: rendered.style.uiFont(dynamicTypeSize: dynamicTypeSize),
+               baseColor: foregroundColor,
+               lineSpacing: lineSpacing,
+               wrapsLines: wrapsLines
+           ) {
+            return highlighted
+        }
         let result = NSMutableAttributedString()
         let paragraphStyle = NSMutableParagraphStyle()
         paragraphStyle.lineSpacing = lineSpacing

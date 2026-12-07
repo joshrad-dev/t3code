@@ -280,6 +280,27 @@ public actor EnvironmentAPI {
         )
     }
 
+    public func transcribeSpeech(
+        pcmFloat32: Data,
+        options: SpeechTranscriptionOptions = .default,
+        environment: Environment
+    ) async throws -> String {
+        let body = try SpeechWireCodec.encodePcmRequest(
+            pcmFloat32: pcmFloat32,
+            options: options
+        )
+        let result = try await authorized(
+            environment: environment,
+            path: "/api/voice/transcribe",
+            method: "POST",
+            body: body,
+            headers: ["Content-Type": "application/octet-stream"],
+            timeoutInterval: 90,
+            as: SpeechTranscriptionResult.self
+        )
+        return result.text
+    }
+
     /// Upload URLs carry their own short-lived signature and do not need the
     /// environment's bearer token or DPoP authorization headers.
     public func uploadAttachment(
@@ -559,7 +580,7 @@ public actor EnvironmentAPI {
         for (name, value) in headers {
             request.setValue(value, forHTTPHeaderField: name)
         }
-        if body != nil {
+        if body != nil, request.value(forHTTPHeaderField: "Content-Type") == nil {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
         return request
@@ -803,6 +824,123 @@ public enum AuthAccessStreamEvent: Decodable, Equatable, Sendable {
         default:
             self = .other(type: type, revision: revision)
         }
+    }
+}
+
+public struct SpeechCustomWordEntry: Codable, Equatable, Sendable {
+    public let term: String
+    public let aliases: [String]
+
+    public init(term: String, aliases: [String] = []) {
+        self.term = term
+        self.aliases = aliases
+    }
+}
+
+public struct SpeechTranscriptionOptions: Codable, Equatable, Sendable {
+    public let speechLanguage: String
+    public let speechTranslateToEnglish: Bool
+    public let speechCustomWords: [SpeechCustomWordEntry]
+    public let speechHints: [String]?
+    public let speechRemoveFillerWords: Bool
+    public let speechCorrectionWord: String?
+    public let speechSilenceFiltering: Bool
+
+    public init(
+        speechLanguage: String = "auto",
+        speechTranslateToEnglish: Bool = false,
+        speechCustomWords: [SpeechCustomWordEntry] = [],
+        speechHints: [String]? = nil,
+        speechRemoveFillerWords: Bool = true,
+        speechCorrectionWord: String? = nil,
+        speechSilenceFiltering: Bool = true
+    ) {
+        self.speechLanguage = speechLanguage
+        self.speechTranslateToEnglish = speechTranslateToEnglish
+        self.speechCustomWords = speechCustomWords
+        self.speechHints = speechHints
+        self.speechRemoveFillerWords = speechRemoveFillerWords
+        self.speechCorrectionWord = speechCorrectionWord
+        self.speechSilenceFiltering = speechSilenceFiltering
+    }
+
+    public static let `default` = SpeechTranscriptionOptions()
+}
+
+public struct SpeechTranscriptionResult: Codable, Equatable, Sendable {
+    public let text: String
+}
+
+public enum SpeechRequestError: LocalizedError, Equatable, Sendable {
+    case emptyAudio
+    case invalidPCMAlignment
+    case optionsTooLarge
+
+    public var errorDescription: String? {
+        switch self {
+        case .emptyAudio:
+            "The recording is empty."
+        case .invalidPCMAlignment:
+            "The recorded audio buffer is invalid."
+        case .optionsTooLarge:
+            "Speech transcription options are too large."
+        }
+    }
+}
+
+public enum SpeechWireCodec {
+    public static let maxOptionsBytes = 300_000
+    public static let sampleRate: Double = 16_000
+    public static let maxRecordingSeconds: Int = 5 * 60
+    public static let maxPCMBytes: Int = Int(sampleRate) * 4 * maxRecordingSeconds
+
+    /// Matches `encodeSpeechPcmRequest` in `packages/shared/src/speech.ts`:
+    /// [4-byte little-endian uint32 options length][UTF-8 JSON options][Float32 16 kHz mono PCM].
+    public static func encodePcmRequest(
+        pcmFloat32: Data,
+        options: SpeechTranscriptionOptions = .default
+    ) throws -> Data {
+        guard !pcmFloat32.isEmpty else { throw SpeechRequestError.emptyAudio }
+        guard pcmFloat32.count % 4 == 0 else { throw SpeechRequestError.invalidPCMAlignment }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let metadata = try encoder.encode(options)
+        guard metadata.count <= maxOptionsBytes else {
+            throw SpeechRequestError.optionsTooLarge
+        }
+        var length = UInt32(metadata.count).littleEndian
+        var body = Data(capacity: 4 + metadata.count + pcmFloat32.count)
+        withUnsafeBytes(of: &length) { body.append(contentsOf: $0) }
+        body.append(metadata)
+        body.append(pcmFloat32)
+        return body
+    }
+
+    public static func decodePcmRequest(
+        _ body: Data
+    ) throws -> (pcmFloat32: Data, options: SpeechTranscriptionOptions) {
+        guard body.count >= 4 else { throw SpeechRequestError.emptyAudio }
+        let start = body.startIndex
+        let length = Int(
+            UInt32(body[start])
+                | (UInt32(body[start + 1]) << 8)
+                | (UInt32(body[start + 2]) << 16)
+                | (UInt32(body[start + 3]) << 24)
+        )
+        guard length <= maxOptionsBytes, 4 + length < body.count else {
+            throw SpeechRequestError.optionsTooLarge
+        }
+        let metadataStart = body.index(start, offsetBy: 4)
+        let metadataEnd = body.index(metadataStart, offsetBy: length)
+        let options = try JSONDecoder.t3.decode(
+            SpeechTranscriptionOptions.self,
+            from: body[metadataStart..<metadataEnd]
+        )
+        let pcm = Data(body[metadataEnd...])
+        guard !pcm.isEmpty, pcm.count % 4 == 0 else {
+            throw SpeechRequestError.invalidPCMAlignment
+        }
+        return (pcm, options)
     }
 }
 

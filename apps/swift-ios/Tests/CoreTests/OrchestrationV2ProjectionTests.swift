@@ -451,6 +451,197 @@ final class OrchestrationV2ProjectionTests: XCTestCase {
         XCTAssertFalse(minimal.supportsConnectionProbe)
         XCTAssertFalse(minimal.supportsThreadStop)
         XCTAssertFalse(minimal.supportsThreadForceStop)
+        XCTAssertFalse(minimal.supportsSideChats)
+
+        let sideChatCap = try JSONValue.object([
+            "repositoryIdentity": .bool(true), "sideChats": .bool(true),
+        ]).decode(EnvironmentDescriptor.Capabilities.self)
+        XCTAssertTrue(sideChatCap.supportsSideChats)
+    }
+
+    func testCompactionTrioExpandsIdTableAndRestoresDedupedBodiesAcrossSnapshotEventsAndHistory() throws {
+        let userMessage: JSONValue = .object([
+            "id": .number(4), "threadId": .number(0), "runId": .number(1), "nodeId": .null,
+            "role": .string("user"), "text": .string("Inspect the build"), "attachments": .array([]),
+            "streaming": .bool(false), "createdAt": .string(V2Fixture.now), "updatedAt": .string(V2Fixture.now),
+            "createdBy": .string("user"), "creationSource": .string("mobile"),
+        ])
+        let assistantMessage: JSONValue = .object([
+            "id": .number(5), "threadId": .number(0), "runId": .number(1), "nodeId": .number(3),
+            "role": .string("assistant"), "text": .string("All green."), "attachments": .array([]),
+            "streaming": .bool(false), "createdAt": .string(V2Fixture.now), "updatedAt": .string(V2Fixture.now),
+            "createdBy": .string("agent"), "creationSource": .string("provider"),
+        ])
+        let checkpointFiles: JSONValue = .array([
+            .object(["path": .string("Core/File.swift"), "kind": .string("modified"), "additions": .number(4), "deletions": .number(1)]),
+        ])
+        let checkpoint: JSONValue = .object([
+            "id": .number(6), "threadId": .number(0), "scopeId": .number(7), "runId": .number(1),
+            "nodeId": .number(3), "parentCheckpointId": .null, "ordinalWithinScope": .number(1),
+            "appRunOrdinal": .number(1), "ref": .string("refs/t3/cp-1"), "status": .string("ready"),
+            "files": checkpointFiles, "capturedAt": .string(V2Fixture.now),
+        ])
+        let subagentRecord: JSONValue = .object([
+            "id": .number(8), "threadId": .number(0), "runId": .number(1), "parentNodeId": .number(3),
+            "origin": .string("app_owned"), "createdBy": .string("agent"), "driver": .string("codex"),
+            "providerInstanceId": .number(2), "providerThreadId": .null, "childThreadId": .null,
+            "nativeTaskRef": .null, "prompt": .string("Audit compaction"), "title": .string("Audit"),
+            "model": .null, "status": .string("completed"), "result": .string("Verified"),
+            "startedAt": .string(V2Fixture.now), "completedAt": .string(V2Fixture.now), "updatedAt": .string(V2Fixture.now),
+        ])
+        let providerThread: JSONValue = .object([
+            "id": .number(9), "driver": .string("codex"), "providerInstanceId": .number(2),
+            "providerSessionId": .null, "appThreadId": .number(0), "ownerNodeId": .null,
+            "nativeThreadRef": .null, "nativeConversationHeadRef": .null, "status": .string("active"),
+            "firstRunOrdinal": .number(1), "lastRunOrdinal": .number(1), "handoffIds": .array([.number(10)]),
+            "forkedFrom": .null, "createdAt": .string(V2Fixture.now), "updatedAt": .string(V2Fixture.now),
+        ])
+        let compactUser = V2Fixture.patch(V2Fixture.user("item-u", ordinal: 2), [
+            "id": .number(11), "threadId": .number(0), "runId": .number(1), "nodeId": .number(3),
+            "messageId": .number(4), "text": .string(""), "textOmitted": .bool(true),
+        ])
+        let compactAssistant = V2Fixture.patch(V2Fixture.assistant("item-a", ordinal: 3, text: ""), [
+            "id": .number(12), "threadId": .number(0), "runId": .number(1), "nodeId": .number(3),
+            "messageId": .number(5), "textOmitted": .bool(true),
+        ])
+        let compactCheckpointItem = V2Fixture.item("item-cp", type: "checkpoint", ordinal: 4, fields: [
+            "id": .number(13), "threadId": .number(0), "runId": .number(1), "nodeId": .number(3),
+            "checkpointId": .number(6), "scopeId": .number(7), "files": .array([]), "filesOmitted": .bool(true),
+        ])
+        let compactSubagentItem = V2Fixture.item("item-sub", type: "subagent", ordinal: 5, fields: [
+            "id": .number(14), "threadId": .number(0), "runId": .number(1), "nodeId": .number(3),
+            "subagentId": .number(8), "origin": .string("app_owned"), "driver": .string("codex"),
+            "providerInstanceId": .number(2), "childThreadId": .null,
+            "prompt": .string(""), "promptOmitted": .bool(true),
+            "result": .null, "resultOmitted": .bool(true),
+        ])
+        let inherited = V2Fixture.patch(V2Fixture.assistant("parent-msg", ordinal: 1, text: "From parent"), [
+            "threadId": .string("parent-thread"),
+        ])
+        let ids: JSONValue = .array([
+            .string("thread"), .string("run"), .string("codex"), .string("root"),
+            .string("message-user"), .string("message-assistant"), .string("cp-1"), .string("scope-1"),
+            .string("agent-1"), .string("pt-1"), .string("handoff-1"),
+            .string("item-u"), .string("item-a"), .string("item-cp"), .string("item-sub"),
+        ])
+        let compactThread = V2Fixture.patch(V2Fixture.thread, [
+            "id": .number(0), "providerInstanceId": .number(2),
+        ])
+        let compactRun = V2Fixture.patch(V2Fixture.run(), [
+            "id": .number(1), "threadId": .number(0), "providerInstanceId": .number(2),
+            "providerThreadId": .number(9), "userMessageId": .number(4), "rootNodeId": .number(3),
+        ])
+        let snapshot = V2Fixture.patch(
+            V2Fixture.snapshot(fields: [
+                "thread": compactThread,
+                "runs": .array([compactRun]),
+                "providerThreads": .array([providerThread]),
+                "messages": .array([userMessage, assistantMessage]),
+                "checkpoints": .array([checkpoint]),
+                "subagents": .array([subagentRecord]),
+                "turnItems": .array([]),
+                "visibleTurnItems": .array([
+                    V2Fixture.row(inherited, visibility: "inherited", position: 0),
+                    .object(["position": .number(1), "visibility": .string("local"), "sourceThreadId": .number(0), "sourceItemId": .number(11), "item": compactUser]),
+                    .object(["position": .number(2), "visibility": .string("local"), "sourceThreadId": .number(0), "sourceItemId": .number(12), "item": compactAssistant]),
+                    .object(["position": .number(3), "visibility": .string("local"), "sourceThreadId": .number(0), "sourceItemId": .number(13), "item": compactCheckpointItem]),
+                    .object(["position": .number(4), "visibility": .string("local"), "sourceThreadId": .number(0), "sourceItemId": .number(14), "item": compactSubagentItem]),
+                ]),
+            ]),
+            [
+                "historyCursor": .string("cursor-older"),
+                "hasMoreHistory": .bool(true),
+                "turnItemsOmitLocalVisible": .bool(true),
+                "ids": ids,
+            ]
+        )
+
+        var state = try OrchestrationV2ThreadState(snapshot: snapshot)
+        XCTAssertEqual(state.projection.thread.id, "thread")
+        XCTAssertEqual(state.projection.providerThreads.first?.handoffIds, ["handoff-1"])
+        XCTAssertEqual(state.projection.turnItems.map(\.id), ["item-u", "item-a", "item-cp", "item-sub"])
+        XCTAssertEqual(state.normalizedSnapshot().thread.messages.map(\.text), ["From parent", "Inspect the build", "All green."])
+        if case let .checkpoint(_, _, files) = state.projection.turnItems[2].content {
+            XCTAssertEqual(files.map(\.path), ["Core/File.swift"])
+        } else { XCTFail("Expected restored checkpoint item") }
+        if case let .subagent(_, _, prompt, _, result) = state.projection.turnItems[3].content {
+            XCTAssertEqual(prompt, "Audit compaction")
+            XCTAssertEqual(result, "Verified")
+        } else { XCTFail("Expected restored subagent item") }
+        XCTAssertNil(state.projection.turnItems[0].raw["textOmitted"])
+        XCTAssertNil(state.projection.turnItems[2].raw["filesOmitted"])
+        XCTAssertNil(state.projection.turnItems[3].raw["promptOmitted"])
+
+        // Live deduped subagent.updated and turn-item.updated restore omitted bodies from projection records.
+        let updatedMessage: JSONValue = .object([
+            "id": .string("message-assistant"), "threadId": .string("thread"), "runId": .string("run"), "nodeId": .string("root"),
+            "role": .string("assistant"), "text": .string("All green after retry."), "attachments": .array([]),
+            "streaming": .bool(false), "createdAt": .string(V2Fixture.now), "updatedAt": .string(V2Fixture.now),
+            "createdBy": .string("agent"), "creationSource": .string("provider"),
+        ])
+        let dedupedLiveItem = V2Fixture.patch(V2Fixture.assistant("item-a", ordinal: 3, text: ""), [
+            "messageId": .string("message-assistant"), "textOmitted": .bool(true), "streaming": .bool(false),
+        ])
+        let dedupedLiveSubagent = V2Fixture.patch(state.projection.subagents[0].raw, [
+            "prompt": .string(""), "promptOmitted": .bool(true),
+            "result": .null, "resultOmitted": .bool(true),
+            "progress": .string("Finalized"),
+        ])
+        let liveResult = state.apply([
+            V2Fixture.event("message.updated", payload: updatedMessage, sequence: 11),
+            V2Fixture.event("turn-item.updated", payload: dedupedLiveItem, sequence: 12),
+            V2Fixture.event("subagent.updated", payload: dedupedLiveSubagent, sequence: 13),
+        ])
+        XCTAssertFalse(liveResult.refreshRequired)
+        XCTAssertEqual(state.normalizedSnapshot().thread.messages.last?.text, "All green after retry.")
+        XCTAssertEqual(state.projection.subagents.first?.prompt, "Audit compaction")
+        XCTAssertEqual(state.projection.subagents.first?.result, "Verified")
+        XCTAssertEqual(state.projection.subagents.first?.progress, "Finalized")
+
+        // Compact ID table on history page expands cleanly before decoding.
+        let olderItem = V2Fixture.patch(V2Fixture.assistant("item-older", ordinal: 0, text: "Earlier"), [
+            "id": .number(2), "threadId": .number(0), "runId": .number(1), "messageId": .number(3),
+        ])
+        let historyPage: JSONValue = .object([
+            "snapshotSequence": .number(10),
+            "items": .array([
+                .object(["position": .number(0), "visibility": .string("local"), "sourceThreadId": .number(0), "sourceItemId": .number(2), "item": olderItem]),
+            ]),
+            "nextCursor": .null,
+            "hasMoreHistory": .bool(false),
+            "ids": .array([.string("thread"), .string("run"), .string("item-older"), .string("message-older")]),
+        ])
+        XCTAssertTrue(try state.appendHistory(historyPage, beforeCursor: "cursor-older"))
+        XCTAssertEqual(state.projection.visibleTurnItems.first?.sourceItemId, "item-older")
+        XCTAssertEqual(state.normalizedSnapshot().thread.messages.first?.text, "Earlier")
+    }
+
+    func testSideChatLineageProjectsThroughAppThreadShellAndPresentation() throws {
+        let lineage: JSONValue = .object([
+            "parentThreadId": .string("parent-thread"),
+            "relationshipToParent": .string("fork"),
+            "rootThreadId": .string("parent-thread"),
+            "sideChat": .bool(true),
+        ])
+        let sideThread = V2Fixture.patch(V2Fixture.thread, ["id": .string("side-1"), "lineage": lineage])
+        let decodedThread = try OrchestrationV2AppThread(json: sideThread)
+        XCTAssertTrue(decodedThread.isSideChat)
+        XCTAssertEqual(decodedThread.lineage.parentThreadId, "parent-thread")
+
+        let shellFixture = try V2Fixture.load("v2-shell-snapshot")
+        let baseShell = try XCTUnwrap(shellFixture["threads"]?.v2Array?.first)
+        let decodedShell = try OrchestrationV2ThreadShell(json: V2Fixture.patch(baseShell, ["id": .string("side-1"), "lineage": lineage]))
+        XCTAssertTrue(decodedShell.isSideChat)
+        let presentedShell = OrchestrationV2Presentation.shellThread(decodedShell)
+        XCTAssertEqual(presentedShell.isSideChat, true)
+        XCTAssertEqual(presentedShell.parentThreadId, "parent-thread")
+
+        let detail = try OrchestrationV2ThreadState(snapshot: V2Fixture.snapshot(fields: ["thread": sideThread])).normalizedSnapshot()
+        XCTAssertEqual(detail.thread.isSideChat, true)
+        XCTAssertEqual(detail.thread.parentThreadId, "parent-thread")
+
+        let regularShell = OrchestrationV2Presentation.shellThread(try OrchestrationV2ThreadShell(json: baseShell))
+        XCTAssertNil(regularShell.isSideChat)
     }
 
     func testFailedAttemptsKeepTheirOutputAndInheritedRowsSurviveLocalRollback() throws {

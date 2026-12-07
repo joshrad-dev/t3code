@@ -103,6 +103,9 @@ public enum OrchestrationV2Commands {
             default: throw AdapterError.invalidField("sourcePoint.type")
             }
             if let title = value["title"] { _ = try string(title, field: "title") }
+            if type == "thread.fork", let sideChat = value["sideChat"] {
+                guard case .bool = sideChat else { throw AdapterError.invalidField("sideChat") }
+            }
             value["createdBy"] = value["createdBy"] ?? .string("user")
             value["creationSource"] = value["creationSource"] ?? .string("mobile")
             return Plan(requests: [dispatch(value)])
@@ -185,12 +188,13 @@ public enum OrchestrationV2Commands {
     }
 
     public static func fork(
-        sourceThreadID: String, targetThreadID: String, runID: String, title: String? = nil,
-        commandID: String = UUID().uuidString
+        sourceThreadID: String, targetThreadID: String, runID: String? = nil, title: String? = nil,
+        sideChat: Bool? = nil, commandID: String = UUID().uuidString
     ) -> JSONValue {
         var fields = threadTransfer("thread.fork", sourceThreadID: sourceThreadID,
                                     targetThreadID: targetThreadID, runID: runID, commandID: commandID)
         if let title { fields["title"] = .string(title) }
+        if let sideChat { fields["sideChat"] = .bool(sideChat) }
         return .object(fields)
     }
 
@@ -204,13 +208,16 @@ public enum OrchestrationV2Commands {
     }
 
     private static func threadTransfer(
-        _ type: String, sourceThreadID: String, targetThreadID: String, runID: String, commandID: String
+        _ type: String, sourceThreadID: String, targetThreadID: String, runID: String?, commandID: String
     ) -> [String: JSONValue] {
-        [
+        let sourcePoint: JSONValue = runID.map {
+            .object(["type": .string("run"), "runId": .string($0)])
+        } ?? .object(["type": .string("latest_stable")])
+        return [
             "type": .string(type), "commandId": .string(commandID),
             "createdBy": .string("user"), "creationSource": .string("mobile"),
             "sourceThreadId": .string(sourceThreadID), "targetThreadId": .string(targetThreadID),
-            "sourcePoint": .object(["type": .string("run"), "runId": .string(runID)]),
+            "sourcePoint": sourcePoint,
         ]
     }
 

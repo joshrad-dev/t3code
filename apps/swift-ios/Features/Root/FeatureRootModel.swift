@@ -901,6 +901,46 @@ public final class FeatureRootModel: ObservableObject {
         promptSuggestionsByThreadID.removeValue(forKey: threadID)
     }
 
+    public var workspaceThreads: [FeatureThread] {
+        snapshot.threads.filter { !$0.isSideChat }
+    }
+
+    public func sideChats(for parentThreadID: String) -> [FeatureThread] {
+        let parentWireID = snapshot.threads.first(where: { $0.id == parentThreadID })?.wireID
+        return snapshot.threads
+            .filter { thread in
+                guard thread.isSideChat, !thread.isArchived else { return false }
+                guard let threadParentID = thread.parentThreadID else { return false }
+                return threadParentID == parentThreadID
+                    || (parentWireID != nil && threadParentID == parentWireID)
+            }
+            .sorted { lhs, rhs in
+                if lhs.createdAt != rhs.createdAt {
+                    return lhs.createdAt < rhs.createdAt
+                }
+                return lhs.id < rhs.id
+            }
+    }
+
+    public func createSideChat(fromThreadID: String, prompt: String) async -> FeatureThread? {
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        var created: FeatureThread?
+        await perform {
+            let thread = try await client.createSideChat(fromThreadID: fromThreadID, prompt: trimmed)
+            created = thread
+            if !snapshot.threads.contains(where: { $0.id == thread.id }) {
+                snapshot.threads.append(thread)
+                threadRowRevision &+= 1
+            }
+        }
+        return created
+    }
+
+    public func transcribeVoice(pcmFloat32: Data, environmentID: String?) async throws -> String {
+        try await client.transcribeVoice(pcmFloat32: pcmFloat32, environmentID: environmentID)
+    }
+
     public func sendMessage(_ submission: FeatureMessageSubmission) async -> Bool {
         guard !rewindingThreadIDs.contains(submission.threadID) else { return false }
         guard details[submission.threadID]?.execution?.isReadOnly != true else {

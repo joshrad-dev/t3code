@@ -53,6 +53,7 @@ public struct OrchestrationV2ThreadLineage: OrchestrationV2Record {
     public let parentThreadId: String?
     public let relationshipToParent: String?
     public let rootThreadId: String
+    public let sideChat: Bool?
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: V2Key.self)
@@ -60,6 +61,7 @@ public struct OrchestrationV2ThreadLineage: OrchestrationV2Record {
         parentThreadId = try c.decode(String?.self, forKey: V2Key("parentThreadId"))
         relationshipToParent = try c.decode(String?.self, forKey: V2Key("relationshipToParent"))
         rootThreadId = try c.decode(String.self, forKey: V2Key("rootThreadId"))
+        sideChat = try c.decodeIfPresent(Bool.self, forKey: V2Key("sideChat"))
     }
 }
 
@@ -120,6 +122,7 @@ public struct OrchestrationV2AppThread: OrchestrationV2Record, Identifiable {
     public let limitRecovery: JSONValue?
     public let rollbackRequestId: String?
     public let rollbackFailure: JSONValue?
+    public var isSideChat: Bool { lineage.sideChat == true }
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: V2Key.self)
@@ -1127,6 +1130,22 @@ public struct OrchestrationV2ThreadSnapshot: Decodable, Sendable {
     public let latestLocalTurnOrdinal: Int?
     public let payloadBudgetExceeded: Bool?
     public let turnItemsOmitLocalVisible: Bool?
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: V2Key.self)
+        if c.contains(V2Key("ids")) {
+            let expanded = OrchestrationV2IdTable.expand(try JSONValue(from: decoder), container: .key("projection"))
+            self = try expanded.decode(Self.self)
+            return
+        }
+        snapshotSequence = try c.decode(Int.self, forKey: V2Key("snapshotSequence"))
+        projection = try c.decode(OrchestrationV2ThreadProjection.self, forKey: V2Key("projection"))
+        historyCursor = try c.decodeIfPresent(String.self, forKey: V2Key("historyCursor"))
+        hasMoreHistory = try c.decodeIfPresent(Bool.self, forKey: V2Key("hasMoreHistory"))
+        latestLocalTurnOrdinal = try c.decodeIfPresent(Int.self, forKey: V2Key("latestLocalTurnOrdinal"))
+        payloadBudgetExceeded = try c.decodeIfPresent(Bool.self, forKey: V2Key("payloadBudgetExceeded"))
+        turnItemsOmitLocalVisible = try c.decodeIfPresent(Bool.self, forKey: V2Key("turnItemsOmitLocalVisible"))
+    }
 }
 
 public struct OrchestrationV2ThreadHistoryPage: Decodable, Sendable {
@@ -1138,6 +1157,11 @@ public struct OrchestrationV2ThreadHistoryPage: Decodable, Sendable {
 
     public init(from decoder: any Decoder) throws {
         let c = try decoder.container(keyedBy: V2Key.self)
+        if c.contains(V2Key("ids")) {
+            let expanded = OrchestrationV2IdTable.expand(try JSONValue(from: decoder), container: .root)
+            self = try expanded.decode(Self.self)
+            return
+        }
         snapshotSequence = try c.decode(Int.self, forKey: V2Key("snapshotSequence"))
         items = try decodeKnownV2Items(c, key: "items", projected: true)
         nextCursor = try c.decodeIfPresent(String.self, forKey: V2Key("nextCursor"))
@@ -1241,6 +1265,7 @@ public struct OrchestrationV2ThreadShell: OrchestrationV2Record, Identifiable {
     public let raw: JSONValue
     public let thread: OrchestrationV2AppThread
     public var id: String { thread.id }
+    public var isSideChat: Bool { thread.isSideChat }
     public let latestRunId: String?
     public let latestRunRequestedAt: String?
     public let latestRunStartedAt: String?

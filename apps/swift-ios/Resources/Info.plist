@@ -27,6 +27,8 @@
     </dict>
     <key>NSMicrophoneUsageDescription</key>
     <string>Allow T3 Code to use your microphone for voice input.</string>
+    <key>NSPhotoLibraryAddUsageDescription</key>
+    <string>Allow T3 Code to save images from media previews to your Photos library.</string>
     <key>NSSpeechRecognitionUsageDescription</key>
     <string>Allow T3 Code to transcribe your voice input.</string>
     <key>T3GitCommit</key>
@@ -45,7 +47,7 @@
     <key>UIApplicationSceneManifest</key>
     <dict>
         <key>UIApplicationSupportsMultipleScenes</key>
-        <false/>
+        <true/>
     </dict>
 </dict>
 </plist>

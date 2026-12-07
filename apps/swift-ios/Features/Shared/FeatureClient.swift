@@ -106,6 +106,8 @@ public protocol FeatureClient: AnyObject {
     func cancelTurn(threadID: String) async throws
     func forceStopThread(threadID: String) async throws
     func promptSuggestions(threadID: String) -> AsyncStream<FeaturePromptSuggestion?>
+    func createSideChat(fromThreadID: String, prompt: String) async throws -> FeatureThread
+    func transcribeVoice(pcmFloat32: Data, environmentID: String?) async throws -> String
     func restartAgentSession(threadID: String) async throws
     func canRewindConversation(threadID: String, messageID: String) -> Bool
     /// Returns only after provider history is rewound. Attachment bytes are copied first.
@@ -330,6 +332,14 @@ public extension FeatureClient {
 
     func promptSuggestions(threadID: String) -> AsyncStream<FeaturePromptSuggestion?> {
         AsyncStream { $0.finish() }
+    }
+
+    func createSideChat(fromThreadID: String, prompt: String) async throws -> FeatureThread {
+        throw FeatureCapabilityUnavailable("Side chats")
+    }
+
+    func transcribeVoice(pcmFloat32: Data, environmentID: String?) async throws -> String {
+        throw FeatureCapabilityUnavailable("Server voice transcription")
     }
 
     func usageSummaryUpdates(

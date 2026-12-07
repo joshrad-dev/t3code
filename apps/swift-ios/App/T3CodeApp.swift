@@ -5,6 +5,7 @@ import SwiftUI
 struct T3CodeApp: App {
     @UIApplicationDelegateAdaptor(T3PlatformAppDelegate.self) private var appDelegate
     @StateObject private var model: FeatureRootModel
+    @StateObject private var sceneCoordinator = PlatformSceneCoordinator.shared
 
     init() {
         NativeDiagnostics.shared.start()
@@ -23,7 +24,7 @@ struct T3CodeApp: App {
     var body: some Scene {
         WindowGroup {
             RootView {
-                PlatformRootView(model: model)
+                PlatformRootView(model: model, sceneCoordinator: sceneCoordinator)
             }
         }
     }

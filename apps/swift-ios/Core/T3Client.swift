@@ -1019,6 +1019,43 @@ public actor T3Client {
     }
 
     @discardableResult
+    public func forkThread(
+        sourceThreadID: String,
+        targetThreadID: String = UUID().uuidString,
+        runID: String? = nil,
+        title: String? = nil,
+        sideChat: Bool? = nil,
+        commandID: String = UUID().uuidString
+    ) async throws -> DispatchResult {
+        let descriptor = try await validatedEnvironment()
+        if sideChat == true, !descriptor.capabilities.supportsSideChats {
+            throw RPCError.remote("This environment does not support side chats.")
+        }
+        return try await orchestrationV2.dispatch(
+            OrchestrationV2Commands.fork(
+                sourceThreadID: sourceThreadID,
+                targetThreadID: targetThreadID,
+                runID: runID,
+                title: title,
+                sideChat: sideChat,
+                commandID: commandID
+            ),
+            serverResolvedCommandContext: descriptor.capabilities.serverResolvedCommandContext == true
+        )
+    }
+
+    public func transcribeSpeech(
+        pcmFloat32: Data,
+        options: SpeechTranscriptionOptions = .default
+    ) async throws -> String {
+        try await api.transcribeSpeech(
+            pcmFloat32: pcmFloat32,
+            options: options,
+            environment: environment
+        )
+    }
+
+    @discardableResult
     public func respondToApproval(
         threadID: String,
         requestID: String,

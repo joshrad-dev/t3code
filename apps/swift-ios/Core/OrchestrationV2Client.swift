@@ -75,7 +75,10 @@ actor OrchestrationV2Client {
             }
             let page = try await api.orchestrationV2Snapshot(
                 path: path + "/history", environment: environment,
-                queryItems: [URLQueryItem(name: "cursor", value: beforeCursor)],
+                queryItems: [
+                    URLQueryItem(name: "cursor", value: beforeCursor),
+                    URLQueryItem(name: "compactIds", value: "1"),
+                ],
                 timeoutInterval: timeoutInterval, as: OrchestrationV2ThreadHistoryPage.self
             )
             guard var current = states[id] else { throw RPCError.disconnected }
@@ -85,7 +88,11 @@ actor OrchestrationV2Client {
         }
         let snapshot = try await api.orchestrationV2Snapshot(
             path: path + "/bounded", environment: environment,
-            queryItems: [URLQueryItem(name: "compactTurnItems", value: "1")],
+            queryItems: [
+                URLQueryItem(name: "compactTurnItems", value: "1"),
+                URLQueryItem(name: "dedupeBodies", value: "1"),
+                URLQueryItem(name: "compactIds", value: "1"),
+            ],
             timeoutInterval: timeoutInterval,
             as: OrchestrationV2ThreadSnapshot.self
         )
@@ -168,6 +175,8 @@ actor OrchestrationV2Client {
             "threadId": .string(threadID), "requestCompletionMarker": .bool(true),
             "acceptBoundedSnapshot": .bool(true),
             "acceptCompactTurnItems": .bool(true),
+            "acceptDedupedBodies": .bool(true),
+            "acceptCompactIds": .bool(true),
         ]
         // The retained projection owns replay; display caches never provide a cursor.
         if let state = states[threadID], sequence != nil {

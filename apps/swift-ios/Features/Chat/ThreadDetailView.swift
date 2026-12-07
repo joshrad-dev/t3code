@@ -134,9 +134,10 @@ public struct ThreadDetailView: View {
         let content = observedThreadContent
         .featureKeyboardScope(
             id: "thread:\(thread.id)",
-            isActive: scenePhase == .active && toolSurface == nil && !showsAgents
+            isActive: scenePhase == .active && (toolSurface == nil || showsRightInspector) && !showsAgents
                 && !showsThreadQueue && !showsLinkedPullRequests && customSnooze == nil && linkedMediaPreview == nil,
             enabledCommands: threadKeyboardCommands,
+            isTerminalActive: showsRightInspector && toolSurface?.isTerminal == true,
             onCommand: performThreadKeyboardCommand
         )
         .sheet(isPresented: $showsLinkedPullRequests, onDismiss: threadPresentationDidDismiss) {
@@ -160,10 +161,26 @@ public struct ThreadDetailView: View {
         return AnyView(content)
     }
 
+    private var showsRightInspector: Bool {
+        FeatureThreadInspectorPresentation.displaysInInspector(
+            surface: toolSurface,
+            horizontalSizeClass: horizontalSizeClass
+        )
+    }
+
     private var sheetToolSurface: Binding<FeatureThreadToolSurface?> {
         Binding(
-            get: { toolSurface == .devices ? nil : toolSurface },
-            set: { if toolSurface != .devices { toolSurface = $0 } }
+            get: {
+                guard let surface = toolSurface, surface != .devices, !showsRightInspector else {
+                    return nil
+                }
+                return surface
+            },
+            set: {
+                if toolSurface != .devices && !showsRightInspector {
+                    toolSurface = $0
+                }
+            }
         )
     }
 
@@ -227,6 +244,13 @@ public struct ThreadDetailView: View {
     }
 
     private func presentTool(_ surface: FeatureThreadToolSurface) {
+        if FeatureThreadInspectorPresentation.displaysInInspector(
+            surface: surface,
+            horizontalSizeClass: horizontalSizeClass
+        ), let active = toolSurface, active == surface {
+            toolSurface = nil
+            return
+        }
         if let active = toolSurface, (active == .devices) != (surface == .devices) {
             pendingWorkspaceAction = { toolSurface = surface }
             toolSurface = nil
@@ -237,72 +261,7 @@ public struct ThreadDetailView: View {
 
     private func toolView(_ surface: FeatureThreadToolSurface) -> some View {
             NavigationStack {
-                Group {
-                    switch surface {
-                    case .files:
-                        FeatureFilesView(
-                            client: model.client,
-                            threadID: thread.id,
-                            workspaceRoot: markdownImageContext?.workspaceRoot
-                        )
-                    case let .file(path, line):
-                        FeatureFilesView(
-                            client: model.client,
-                            threadID: thread.id,
-                            initialPath: path,
-                            initialLine: line,
-                            workspaceRoot: markdownImageContext?.workspaceRoot
-                        )
-                    case .review:
-                        FeatureReviewView(
-                            client: model.client,
-                            threadID: thread.id,
-                            onAppendComment: { record in
-                                guard canTransferDraft, didRestoreQueuedEdit, queuedEdit == nil else {
-                                    throw FeatureThreadRecoveryError("Finish the current composer action before adding a review comment.")
-                                }
-                                let context = try FeatureComposerContext.merge(
-                                    ComposerContextReferences.referenced(composerContext, text: draft), .init(records: [record])
-                                )
-                                let text = ComposerContextReferences.ensureReferences(draft, records: [record])
-                                let pendingSave = draftSaveTask
-                                pendingSave?.cancel()
-                                draftSaveTask = nil
-                                isTransferringDraft = true
-                                defer { isTransferringDraft = false }
-                                await pendingSave?.value
-                                var updated = composerDraft
-                                updated.text = text
-                                updated.context = context
-                                try await draftStore.setDraft(updated, for: draftKey)
-                                applyComposerDraft(updated)
-                                pendingWorkspaceAction = { composerFocused = true }
-                            }
-                        )
-                    case let .sourceControl(destination):
-                        FeatureSourceControlView(client: model.client, threadID: thread.id, initialDestination: destination)
-                    case let .browser(tabID):
-                        FeatureServerBrowserView(threadID: thread.id, client: model.client, initialTabID: tabID)
-                    case .devices:
-                        if let client = model.client as? any FeatureRemoteDeviceManaging {
-                            FeatureRemoteDevicesView(threadID: thread.id, client: client)
-                        } else {
-                            T3ContentUnavailableView("Devices unavailable", systemImage: "iphone")
-                        }
-                    case let .terminal(sessionID):
-                        FeatureTerminalView(client: model.client, threadID: thread.id, initialTerminalID: sessionID) { record in
-                            guard didRestoreDraft, !isTransferringDraft, !isRewinding, !isUpdatingQueue else {
-                                throw FeatureThreadRecoveryError("Wait for the composer to finish restoring your message.")
-                            }
-                            composerContext = try FeatureComposerContext.merge(
-                                ComposerContextReferences.referenced(composerContext, text: draft), .init(records: [record])
-                            )
-                            draft = ComposerContextReferences.ensureReferences(draft, records: [record])
-                            persistDraftImmediately()
-                            composerFocused = true
-                        }
-                    }
-                }
+                toolSurfaceBody(surface)
                 .toolbar {
                     ToolbarItem(placement: .cancellationAction) {
                         Button("Done") {
@@ -323,6 +282,78 @@ public struct ThreadDetailView: View {
                 },
                 onCommand: performThreadKeyboardCommand
             )
+    }
+
+    @ViewBuilder
+    private func toolSurfaceBody(_ surface: FeatureThreadToolSurface) -> some View {
+        switch surface {
+        case .files:
+            FeatureFilesView(
+                client: model.client,
+                threadID: thread.id,
+                workspaceRoot: markdownImageContext?.workspaceRoot
+            )
+        case let .file(path, line):
+            FeatureFilesView(
+                client: model.client,
+                threadID: thread.id,
+                initialPath: path,
+                initialLine: line,
+                workspaceRoot: markdownImageContext?.workspaceRoot
+            )
+        case .review:
+            FeatureReviewView(
+                client: model.client,
+                threadID: thread.id,
+                onAppendComment: { record in
+                    guard canTransferDraft, didRestoreQueuedEdit, queuedEdit == nil else {
+                        throw FeatureThreadRecoveryError("Finish the current composer action before adding a review comment.")
+                    }
+                    let context = try FeatureComposerContext.merge(
+                        ComposerContextReferences.referenced(composerContext, text: draft), .init(records: [record])
+                    )
+                    let text = ComposerContextReferences.ensureReferences(draft, records: [record])
+                    let pendingSave = draftSaveTask
+                    pendingSave?.cancel()
+                    draftSaveTask = nil
+                    isTransferringDraft = true
+                    defer { isTransferringDraft = false }
+                    await pendingSave?.value
+                    var updated = composerDraft
+                    updated.text = text
+                    updated.context = context
+                    try await draftStore.setDraft(updated, for: draftKey)
+                    applyComposerDraft(updated)
+                    if showsRightInspector {
+                        composerFocused = true
+                    } else {
+                        pendingWorkspaceAction = { composerFocused = true }
+                    }
+                }
+            )
+        case let .sourceControl(destination):
+            FeatureSourceControlView(client: model.client, threadID: thread.id, initialDestination: destination)
+        case let .browser(tabID):
+            FeatureServerBrowserView(threadID: thread.id, client: model.client, initialTabID: tabID)
+        case .devices:
+            if let client = model.client as? any FeatureRemoteDeviceManaging {
+                FeatureRemoteDevicesView(threadID: thread.id, client: client)
+            } else {
+                T3ContentUnavailableView("Devices unavailable", systemImage: "iphone")
+            }
+        case let .terminal(sessionID):
+            FeatureTerminalView(client: model.client, threadID: thread.id, initialTerminalID: sessionID) { record in
+                guard didRestoreDraft, !isTransferringDraft, !isRewinding, !isUpdatingQueue else {
+                    throw FeatureThreadRecoveryError("Wait for the composer to finish restoring your message.")
+                }
+                composerContext = try FeatureComposerContext.merge(
+                    ComposerContextReferences.referenced(composerContext, text: draft), .init(records: [record])
+                )
+                draft = ComposerContextReferences.ensureReferences(draft, records: [record])
+                persistDraftImmediately()
+                composerFocused = true
+            }
+        }
     }
 
     private var observedThreadContent: AnyView {
@@ -488,19 +519,40 @@ public struct ThreadDetailView: View {
     }
 
     private var baseThreadContent: AnyView {
-        let content = Group {
-            if let detail {
-                timeline(detail)
-            } else if isLoading {
-                FeatureThreadOpeningView()
-            } else {
-                T3ContentUnavailableView {
-                    Label("Thread unavailable", systemImage: "exclamationmark.bubble")
-                } description: {
-                    Text("The thread could not be loaded.")
-                } actions: {
-                    Button("Retry", action: reloadThread)
+        let content = HStack(spacing: 0) {
+            Group {
+                if let detail {
+                    timeline(detail)
+                } else if isLoading {
+                    FeatureThreadOpeningView()
+                } else {
+                    T3ContentUnavailableView {
+                        Label("Thread unavailable", systemImage: "exclamationmark.bubble")
+                    } description: {
+                        Text("The thread could not be loaded.")
+                    } actions: {
+                        Button("Retry", action: reloadThread)
+                    }
                 }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if showsRightInspector, let surface = toolSurface {
+                Rectangle()
+                    .fill(T3Colors.border)
+                    .frame(width: 1)
+                    .ignoresSafeArea(edges: .bottom)
+
+                FeatureThreadInspector(
+                    surface: surface,
+                    changedFileCount: sourceControlChangedFileCount,
+                    onSelectSurface: { toolSurface = $0 },
+                    onClose: { toolSurface = nil }
+                ) { activeSurface in
+                    toolSurfaceBody(activeSurface)
+                }
+                .t3CodeSizing(steps: codeSizeSteps)
+                .frame(width: FeatureThreadInspectorPresentation.defaultWidth)
             }
         }
         .background(T3Colors.background)
@@ -1356,6 +1408,66 @@ public struct ThreadDetailView: View {
         }
     }
 
+    @ViewBuilder
+    private func sideChatHeaderStrip(_ detail: FeatureThreadDetail) -> some View {
+        let parentID = currentThread.isSideChat
+            ? (currentThread.parentThreadID ?? detail.workflows?.providerParentThreadID)
+            : nil
+        let sideChats = currentThread.isSideChat ? [] : model.sideChats(for: thread.id)
+
+        if parentID != nil || !sideChats.isEmpty {
+            VStack(spacing: 0) {
+                if let parentID {
+                    let parentTitle = model.snapshot.threads.first {
+                        $0.id == parentID || $0.wireID == parentID
+                    }?.title
+                    HStack(spacing: 8) {
+                        Button {
+                            onOpenThread(parentID)
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "arrow.uturn.left")
+                                    .font(.system(size: 11, weight: .semibold))
+                                Text(parentTitle.map { "Back to \($0)" } ?? "Back to parent")
+                                    .font(T3Typography.supportingStrong)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                            .foregroundStyle(T3Colors.accent)
+                            .padding(.horizontal, 10)
+                            .frame(height: 28)
+                            .background(T3Colors.accent.opacity(0.12), in: Capsule())
+                            .overlay {
+                                Capsule()
+                                    .stroke(T3Colors.accent.opacity(0.28), lineWidth: 1)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("side-chat-back-to-parent")
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
+                    .background(T3Colors.background)
+                }
+
+                if !sideChats.isEmpty {
+                    FeatureThreadSideChatsRow(
+                        sideChats: sideChats,
+                        onOpen: onOpenThread,
+                        onDelete: { id in
+                            Task { await model.deleteThread(id) }
+                        }
+                    )
+                }
+
+                Rectangle()
+                    .fill(T3Colors.border)
+                    .frame(height: 1)
+            }
+        }
+    }
+
     private func timeline(_ detail: FeatureThreadDetail) -> some View {
         let hasActiveWork = detail.thread.state == .working
             || detail.thread.state == .queued
@@ -1426,6 +1538,9 @@ public struct ThreadDetailView: View {
                     onEditPendingMessage: editPendingMessage
                 )
             }
+        }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            sideChatHeaderStrip(detail)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
@@ -1563,6 +1678,10 @@ public struct ThreadDetailView: View {
                         onApplyPromptSuggestion: applyPromptSuggestion,
                         onDismissPromptSuggestion: { model.clearPromptSuggestion(threadID: thread.id) },
                         onForceStop: forceStopThreadWork,
+                        allowSideChat: queuedEdit == nil && !currentThread.isSideChat && detail.execution?.isReadOnly != true,
+                        onTranscribeVoice: { [model, environmentID = currentThread.environmentID] pcm in
+                            try await model.transcribeVoice(pcmFloat32: pcm, environmentID: environmentID)
+                        },
                         isSendEnabled: canSubmitComposer,
                         composerEnterBehavior: model.snapshotExceptThreads.settings.composerEnterBehavior,
                         retainedAttachmentCount: queuedEdit?.existingAttachments.count ?? 0,
@@ -1846,6 +1965,25 @@ public struct ThreadDetailView: View {
             || messageDeliveries.contains(delivery) else { return }
         let message = draft
         model.clearPromptSuggestion(threadID: thread.id)
+        if requestedDelivery == nil,
+           !currentThread.isSideChat,
+           attachments.isEmpty,
+           let sideChatPrompt = FeatureSideChatCommandParser.parsePrompt(from: message) {
+            draft = ""
+            composerContext = nil
+            persistDraftImmediately()
+            isSending = true
+            Task { @MainActor in
+                defer { isSending = false }
+                if let sideChat = await model.createSideChat(fromThreadID: thread.id, prompt: sideChatPrompt) {
+                    onOpenThread(sideChat.id)
+                } else {
+                    draft = message
+                    persistDraftImmediately()
+                }
+            }
+            return
+        }
         let pendingContext = composerContext
         let pendingSelection = selection ?? currentSelection
         let pendingRuntimeMode = effectiveRuntimeMode
@@ -2354,6 +2492,9 @@ public struct ThreadDetailView: View {
 
     private var threadKeyboardCommands: Set<FeatureKeyboardCommand> {
         var commands: Set<FeatureKeyboardCommand> = [.files, .terminal, .review, .copyThreadReference]
+        if showsRightInspector {
+            commands.insert(.back)
+        }
         if detail?.execution?.isReadOnly != true {
             commands.insert(.focusComposer)
             if queuedEdit == nil {
@@ -2814,6 +2955,13 @@ enum FeatureThreadToolSurface: Identifiable, Equatable {
     var isTerminal: Bool {
         if case .terminal = self { return true }
         return false
+    }
+
+    var supportsInspector: Bool {
+        switch self {
+        case .files, .file, .review, .sourceControl, .terminal: true
+        case .devices, .browser: false
+        }
     }
 }
 
@@ -4915,7 +5063,13 @@ struct FeatureMessageView: View {
             }
         case .system:
             if let foldID = message.v2FoldID, let v2Inspection {
-                FeatureV2TurnFoldButton(id: foldID, label: message.text, state: v2Inspection.state)
+                FeatureV2TurnFoldButton(
+                    id: foldID,
+                    label: message.text,
+                    isLive: message.state == .streaming,
+                    activeStepLabel: message.activeWorkLabel,
+                    state: v2Inspection.state
+                )
             } else {
                 systemMessage
                     .accessibilityIdentifier("message-\(message.id)")
@@ -5096,6 +5250,76 @@ private struct FeatureInlineCopyButton: View {
             resetTask?.cancel()
             resetTask = nil
         }
+    }
+}
+
+private struct FeatureThreadSideChatsRow: View {
+    let sideChats: [FeatureThread]
+    let onOpen: (String) -> Void
+    let onDelete: (String) -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 5) {
+                Image(systemName: "bubble.left.and.bubble.right")
+                    .font(.system(size: 11, weight: .semibold))
+                Text("Side chats")
+                    .font(T3Typography.supporting)
+            }
+            .foregroundStyle(T3Colors.textSecondary)
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(sideChats) { sideChat in
+                        let status = sideChat.homeStatus
+                        let indicatorColor: Color? = switch status {
+                        case .approval: T3Colors.warning
+                        case .input: T3Colors.statusInput
+                        case .working, .monitoring: T3Colors.statusRunning
+                        default: nil
+                        }
+                        Button {
+                            onOpen(sideChat.id)
+                        } label: {
+                            HStack(spacing: 5) {
+                                if let indicatorColor {
+                                    Circle()
+                                        .fill(indicatorColor)
+                                        .frame(width: 6, height: 6)
+                                }
+                                Text(sideChat.title)
+                                    .font(T3Typography.supportingStrong)
+                                    .foregroundStyle(T3Colors.textPrimary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                            .frame(maxWidth: 192)
+                            .padding(.horizontal, 10)
+                            .frame(height: 28)
+                            .background(T3Colors.subtle, in: Capsule())
+                            .overlay {
+                                Capsule()
+                                    .stroke(T3Colors.border, lineWidth: 1)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        .contextMenu {
+                            Button(role: .destructive) {
+                                onDelete(sideChat.id)
+                            } label: {
+                                Label("Delete side chat", systemImage: "trash")
+                            }
+                        }
+                        .accessibilityIdentifier("side-chat-chip-\(sideChat.id)")
+                    }
+                }
+                .padding(.trailing, 16)
+            }
+        }
+        .padding(.leading, 16)
+        .padding(.vertical, 8)
+        .background(T3Colors.background)
+        .accessibilityIdentifier("thread-side-chats-row")
     }
 }
 

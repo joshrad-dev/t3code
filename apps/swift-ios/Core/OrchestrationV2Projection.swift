@@ -25,7 +25,8 @@ public struct OrchestrationV2ThreadState: Sendable {
     private var displayRows: [String: OrchestrationV2DisplayRow] = [:]
 
     public init(snapshot: JSONValue) throws {
-        try self.init(decoded: snapshot.decode(OrchestrationV2ThreadSnapshot.self))
+        let expanded = OrchestrationV2IdTable.expand(snapshot, container: .key("projection"))
+        try self.init(decoded: expanded.decode(OrchestrationV2ThreadSnapshot.self))
     }
 
     public init(decoded: OrchestrationV2ThreadSnapshot) throws {
@@ -42,6 +43,7 @@ public struct OrchestrationV2ThreadState: Sendable {
                 restoredProjection.turnItems = local + restoredProjection.turnItems
             }
         }
+        restoredProjection = try OrchestrationV2DedupedBodies.restoreSnapshotBodies(restoredProjection)
         projection = restoredProjection
         visibility = V2Visibility(restoredProjection)
         snapshotSequence = decoded.snapshotSequence
@@ -145,7 +147,8 @@ public struct OrchestrationV2ThreadState: Sendable {
     @discardableResult
     public mutating func appendHistory(_ json: JSONValue, beforeCursor: String) throws -> Bool {
         guard beforeCursor == historyCursor else { return false }
-        return try appendHistory(json.decode(OrchestrationV2ThreadHistoryPage.self), beforeCursor: beforeCursor)
+        let expanded = OrchestrationV2IdTable.expand(json, container: .root)
+        return try appendHistory(expanded.decode(OrchestrationV2ThreadHistoryPage.self), beforeCursor: beforeCursor)
     }
 
     @discardableResult
@@ -299,7 +302,13 @@ public struct OrchestrationV2ThreadState: Sendable {
             upsert(try OrchestrationV2RunAttempt(json: payload), into: &projection.attempts)
             result.requiresTimelineRebuild = filterVisibleItems()
         case "node.updated": upsert(try OrchestrationV2ExecutionNode(json: payload), into: &projection.nodes)
-        case "subagent.updated": upsert(try OrchestrationV2Subagent(json: payload), into: &projection.subagents)
+        case "subagent.updated":
+            let incoming = try OrchestrationV2Subagent(json: payload)
+            let restored = try OrchestrationV2DedupedBodies.restoreSubagentBodies(
+                incoming,
+                previous: projection.subagents.last { $0.id == incoming.id }
+            )
+            upsert(restored, into: &projection.subagents)
         case "provider-session.attached", "provider-session.updated":
             upsert(try OrchestrationV2ProviderSession(json: payload), into: &projection.providerSessions)
         case "provider-session.detached":
@@ -347,8 +356,9 @@ public struct OrchestrationV2ThreadState: Sendable {
                 result.changed = false
                 return result
             }
-            let item = try OrchestrationV2TurnItem(json: payload)
-            guard item.threadId == projection.thread.id else { throw OrchestrationV2StateError.wrongThread }
+            let decodedItem = try OrchestrationV2TurnItem(json: payload)
+            guard decodedItem.threadId == projection.thread.id else { throw OrchestrationV2StateError.wrongThread }
+            let item = try OrchestrationV2DedupedBodies.restoreTurnItemBodies(decodedItem, from: projection)
             if partialTimeline && itemIndices[item.id] == nil && shouldDropMissing(item) {
                 result.changed = false
                 return result

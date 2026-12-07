@@ -203,6 +203,11 @@ struct FeatureNativeMediaPreviewView: View {
     @State private var shareError: String?
     @State private var nativeFile: FeatureSharedFile?
     @State private var nativeError: String?
+    @State private var saveError: String?
+    @State private var savedToPhotos = false
+    @State private var isSavingToPhotos = false
+    @State private var decodedImage: UIImage?
+    @State private var decodedImageFailed = false
 
     private var contentKind: FeatureAttachmentContentKind {
         // Existing workspace and linked-media callers already supply a resolved kind.
@@ -237,9 +242,15 @@ struct FeatureNativeMediaPreviewView: View {
                 )
             } else if [.video, .audio].contains(contentKind), case let .remote(url) = source {
                 FeatureVideoPlayerView(url: url, isAudio: contentKind == .audio, resolveURL: resolveURL)
-            } else if contentKind == .image, case let .localImage(data) = source,
-               let image = UIImage(data: data) {
-                FeatureNativeZoomableImageView(image: image)
+            } else if contentKind == .image, case .localImage = source {
+                if let image = decodedImage {
+                    T3NativeZoomableImageView(image: image, accessibilityLabel: fileName)
+                } else if decodedImageFailed {
+                    T3ContentUnavailableView("Image unavailable", systemImage: "photo.badge.exclamationmark")
+                } else {
+                    Text("Loading preview…")
+                        .foregroundStyle(T3Colors.textSecondary)
+                }
             } else if let fileURL = loader.fileURL {
                 preview(fileURL)
             } else if let errorMessage = loader.errorMessage {
@@ -258,12 +269,36 @@ struct FeatureNativeMediaPreviewView: View {
         .background(T3Colors.background)
         .task(id: source) {
             loader.cleanUp()
+            decodedImage = nil
+            decodedImageFailed = false
+            if contentKind == .image, case let .localImage(data) = source {
+                let image = await Task.detached(priority: .userInitiated) {
+                    UIImage(data: data)
+                }.value
+                guard !Task.isCancelled else { return }
+                decodedImage = image
+                decodedImageFailed = image == nil
+            }
             if loadsOnOpen {
                 await loader.load(source: source, fileName: fileName, resolveURL: resolveURL)
             }
         }
+        .task(id: loader.fileURL) {
+            guard contentKind == .image, let fileURL = loader.fileURL else { return }
+            if case .localImage = source, decodedImage != nil { return }
+            decodedImageFailed = false
+            let image = await Task.detached(priority: .userInitiated) {
+                T3NativeImageViewer.decodeImage(from: fileURL)
+                    ?? UIImage(contentsOfFile: fileURL.path)
+            }.value
+            guard !Task.isCancelled else { return }
+            decodedImage = image
+            decodedImageFailed = image == nil
+        }
         .onDisappear {
             loader.cleanUp()
+            decodedImage = nil
+            decodedImageFailed = false
         }
         .sheet(item: $sharedFile) { file in
             FeatureFileActivityView(url: file.url)
@@ -288,8 +323,35 @@ struct FeatureNativeMediaPreviewView: View {
         )) {
             Button("OK") { shareError = nil }
         } message: { Text(shareError ?? "") }
+        .alert("Could not save image", isPresented: Binding(
+            get: { saveError != nil }, set: { if !$0 { saveError = nil } }
+        )) {
+            Button("OK") { saveError = nil }
+        } message: { Text(saveError ?? "") }
         .toolbar {
-            if !loadsOnOpen {
+            if contentKind == .image, decodedImage != nil || loader.fileURL != nil {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        presentFullScreenImageViewer()
+                    } label: {
+                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                    }
+                    .accessibilityLabel("Full screen image viewer")
+
+                    Button {
+                        saveCurrentImageToPhotos()
+                    } label: {
+                        Image(systemName: savedToPhotos ? "checkmark" : "square.and.arrow.down")
+                    }
+                    .disabled(isSavingToPhotos)
+                    .accessibilityLabel("Save to Photos")
+
+                    if let fileURL = loader.fileURL {
+                        ShareLink(item: fileURL) { Image(systemName: "square.and.arrow.up") }
+                            .accessibilityLabel("Share file")
+                    }
+                }
+            } else if !loadsOnOpen {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         Task {
@@ -320,14 +382,51 @@ struct FeatureNativeMediaPreviewView: View {
         if case .remote = source { true } else { false }
     }
 
+    private func presentFullScreenImageViewer() {
+        let item = T3NativeImageViewerItem(
+            title: fileName,
+            image: decodedImage,
+            fileURL: loader.fileURL,
+            remoteURL: {
+                if case let .remote(url) = source { return url }
+                return nil
+            }(),
+            resolveURL: resolveURL
+        )
+        T3NativeImageViewer.present(items: [item], selectedIndex: 0)
+    }
+
+    private func saveCurrentImageToPhotos() {
+        guard !isSavingToPhotos else { return }
+        let fileURL = loader.fileURL
+        let image = decodedImage
+        isSavingToPhotos = true
+        Task { @MainActor in
+            defer { isSavingToPhotos = false }
+            do {
+                try await T3NativeImageViewer.saveToPhotos(fileURL: fileURL, image: image)
+                UINotificationFeedbackGenerator().notificationOccurred(.success)
+                UIAccessibility.post(notification: .announcement, argument: "Saved to Photos")
+                savedToPhotos = true
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                savedToPhotos = false
+            } catch {
+                saveError = error.localizedDescription
+            }
+        }
+    }
+
     @ViewBuilder
     private func preview(_ url: URL) -> some View {
         switch contentKind {
         case .image:
-            if let image = UIImage(contentsOfFile: url.path) {
-                FeatureNativeZoomableImageView(image: image)
-            } else {
+            if let image = decodedImage {
+                T3NativeZoomableImageView(image: image, accessibilityLabel: fileName)
+            } else if decodedImageFailed {
                 T3ContentUnavailableView("Image unavailable", systemImage: "photo.badge.exclamationmark")
+            } else {
+                Text("Loading preview…")
+                    .foregroundStyle(T3Colors.textSecondary)
             }
         case .video, .audio:
             FeatureVideoPlayerView(url: url, isAudio: contentKind == .audio)
@@ -468,44 +567,5 @@ private struct FeatureQuickLookPreview: UIViewControllerRepresentable {
             _ controller: QLPreviewController,
             previewItemAt index: Int
         ) -> QLPreviewItem { url as NSURL }
-    }
-}
-
-private struct FeatureNativeZoomableImageView: UIViewRepresentable {
-    let image: UIImage
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-
-    func makeUIView(context: Context) -> UIScrollView {
-        let scrollView = UIScrollView()
-        scrollView.backgroundColor = .black
-        scrollView.delegate = context.coordinator
-        scrollView.minimumZoomScale = 1
-        scrollView.maximumZoomScale = 6
-        let imageView = context.coordinator.imageView
-        imageView.translatesAutoresizingMaskIntoConstraints = false
-        imageView.contentMode = .scaleAspectFit
-        imageView.accessibilityLabel = "Image preview"
-        scrollView.addSubview(imageView)
-        NSLayoutConstraint.activate([
-            imageView.leadingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.leadingAnchor),
-            imageView.trailingAnchor.constraint(equalTo: scrollView.contentLayoutGuide.trailingAnchor),
-            imageView.topAnchor.constraint(equalTo: scrollView.contentLayoutGuide.topAnchor),
-            imageView.bottomAnchor.constraint(equalTo: scrollView.contentLayoutGuide.bottomAnchor),
-            imageView.widthAnchor.constraint(equalTo: scrollView.frameLayoutGuide.widthAnchor),
-            imageView.heightAnchor.constraint(equalTo: scrollView.frameLayoutGuide.heightAnchor),
-        ])
-        context.coordinator.scrollView = scrollView
-        return scrollView
-    }
-
-    func updateUIView(_ scrollView: UIScrollView, context: Context) {
-        context.coordinator.imageView.image = image
-    }
-
-    final class Coordinator: NSObject, UIScrollViewDelegate {
-        let imageView = UIImageView()
-        weak var scrollView: UIScrollView?
-        func viewForZooming(in scrollView: UIScrollView) -> UIView? { imageView }
     }
 }

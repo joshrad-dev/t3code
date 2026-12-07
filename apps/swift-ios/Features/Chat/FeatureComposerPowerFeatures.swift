@@ -315,8 +315,25 @@ enum FeatureComposerFileLinkSerializer {
     }
 }
 
+enum FeatureSideChatCommandParser {
+    /// Parses `/side <prompt>` or `/btw <prompt>` at the start of a composer draft.
+    static func parsePrompt(from text: String) -> String? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lowered = trimmed.lowercased()
+        for prefix in ["/side", "/btw"] {
+            guard lowered.hasPrefix(prefix) else { continue }
+            let remainder = trimmed.dropFirst(prefix.count)
+            guard let first = remainder.first, first.isWhitespace else { continue }
+            let prompt = remainder.trimmingCharacters(in: .whitespacesAndNewlines)
+            return prompt.isEmpty ? nil : prompt
+        }
+        return nil
+    }
+}
+
 enum FeatureComposerMenuItem: Identifiable, Sendable, Equatable {
     case modelCommand
+    case sideChatCommand(String)
     case interactionMode(FeatureInteractionMode)
     case model(selection: FeatureSelection, label: String, description: String)
     case providerCommand(FeatureProviderSlashCommand)
@@ -327,6 +344,7 @@ enum FeatureComposerMenuItem: Identifiable, Sendable, Equatable {
     var id: String {
         switch self {
         case .modelCommand: "command:model"
+        case let .sideChatCommand(name): "command:\(name)"
         case let .interactionMode(mode): "interaction-mode:\(mode.rawValue)"
         case let .model(selection, _, _): "model:\(selection.providerID):\(selection.modelID)"
         case let .providerCommand(command): "command:\(command.id)"
@@ -339,6 +357,7 @@ enum FeatureComposerMenuItem: Identifiable, Sendable, Equatable {
     var label: String {
         switch self {
         case .modelCommand: "/model"
+        case let .sideChatCommand(name): "/\(name)"
         case let .interactionMode(mode): mode == .plan ? "/plan" : "/default"
         case let .model(_, label, _): label
         case let .providerCommand(command): "/\(command.name)"
@@ -351,6 +370,7 @@ enum FeatureComposerMenuItem: Identifiable, Sendable, Equatable {
     var description: String {
         switch self {
         case .modelCommand: "Switch model"
+        case .sideChatCommand: "Start a side chat"
         case let .interactionMode(mode): "Switch to \(mode.label.lowercased()) mode"
         case let .model(_, _, description): description
         case let .providerCommand(command):
@@ -387,6 +407,7 @@ enum FeatureComposerMenuBuilder {
         pathEntries: [FeatureComposerPathEntry],
         allowProviderSwitch: Bool = false,
         allowInteractionMode: Bool = false,
+        allowSideChat: Bool = false,
         linkedPullRequests: [ThreadPullRequestLink] = [],
         repository: String? = nil
     ) -> [FeatureComposerMenuItem] {
@@ -399,6 +420,10 @@ enum FeatureComposerMenuBuilder {
             var items: [FeatureComposerMenuItem] = []
             if query.isEmpty || "model".contains(query) {
                 items.append(.modelCommand)
+            }
+            if allowSideChat, trigger.range.lowerBound == 0 {
+                if query.isEmpty || "side".contains(query) { items.append(.sideChatCommand("side")) }
+                if query.isEmpty || "btw".contains(query) { items.append(.sideChatCommand("btw")) }
             }
             if allowInteractionMode {
                 if query.isEmpty || "plan".contains(query) { items.append(.interactionMode(.plan)) }
@@ -418,7 +443,11 @@ enum FeatureComposerMenuBuilder {
                         == .orderedAscending
                 }
             let enabledSkillNames = Set(enabledSkills.map { normalizedName($0.name) })
-            let excludedCommandNames = Set(["model"].map(normalizedName))
+            var excludedNames = ["model"]
+            if allowSideChat {
+                excludedNames.append(contentsOf: ["side", "btw"])
+            }
+            let excludedCommandNames = Set(excludedNames.map(normalizedName))
             let commands = (trigger.range.lowerBound == 0 ? powerFeatures.slashCommands : [])
                 .filter { !excludedCommandNames.contains(normalizedName($0.name)) }
                 .filter { normalizedName($0.name) != "compact" || powerFeatures.canCompactContext }

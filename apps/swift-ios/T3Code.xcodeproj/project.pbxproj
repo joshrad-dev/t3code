@@ -28,6 +28,10 @@
 		C1000000000000000000000F /* T3CodeWidgets.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = C4000000000000000000000F /* T3CodeWidgets.appex */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		C10000000000000000000010 /* T3CodeShare.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = C40000000000000000000010 /* T3CodeShare.appex */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		C10000000000000000000011 /* ExtensionContractTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C40000000000000000000011 /* ExtensionContractTests.swift */; };
+		E10000000000000000000001 /* t3_highlights.c in Sources */ = {isa = PBXBuildFile; fileRef = E40000000000000000000001 /* t3_highlights.c */; settings = {COMPILER_FLAGS = "-O2 -Wno-unused-function -Wno-unused-variable -Wno-unused-but-set-variable -Wno-shadow -Wno-shorten-64-to-32 -Wno-unreachable-code"; }; };
+		E10000000000000000000002 /* highlights.c in Sources */ = {isa = PBXBuildFile; fileRef = E40000000000000000000002 /* highlights.c */; settings = {COMPILER_FLAGS = "-O2 -Wno-unused-function -Wno-unused-variable -Wno-unused-but-set-variable -Wno-shadow -Wno-shorten-64-to-32 -Wno-unreachable-code"; }; };
+		E10000000000000000000003 /* wasm-rt-impl.c in Sources */ = {isa = PBXBuildFile; fileRef = E40000000000000000000003 /* wasm-rt-impl.c */; settings = {COMPILER_FLAGS = "-O2 -Wno-unused-function -Wno-unused-variable -Wno-unused-but-set-variable -Wno-shadow -Wno-shorten-64-to-32 -Wno-unreachable-code"; }; };
+		E10000000000000000000004 /* wasm-rt-mem-impl.c in Sources */ = {isa = PBXBuildFile; fileRef = E40000000000000000000004 /* wasm-rt-mem-impl.c */; settings = {COMPILER_FLAGS = "-O2 -Wno-unused-function -Wno-unused-variable -Wno-unused-but-set-variable -Wno-shadow -Wno-shorten-64-to-32 -Wno-unreachable-code"; }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -175,6 +179,7 @@
 				A10000000000000000000006 /* Tests */,
 				C30000000000000000000001 /* Extensions */,
 				D40000000000000000000001 /* GhosttyKit.xcframework */,
+				E30000000000000000000001 /* t3-highlights */,
 				A30000000000000000000002 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -243,6 +248,20 @@
 				C40000000000000000000011 /* ExtensionContractTests.swift */,
 			);
 			path = Tests;
+			sourceTree = "<group>";
+		};
+		E30000000000000000000001 /* t3-highlights */ = {
+			isa = PBXGroup;
+			children = (
+				E40000000000000000000005 /* T3Code-Bridging-Header.h */,
+				E40000000000000000000006 /* t3_highlights.h */,
+				E40000000000000000000001 /* t3_highlights.c */,
+				E40000000000000000000002 /* highlights.c */,
+				E40000000000000000000003 /* wasm-rt-impl.c */,
+				E40000000000000000000004 /* wasm-rt-mem-impl.c */,
+			);
+			name = "t3-highlights";
+			path = "Vendor/t3-highlights";
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -471,6 +490,10 @@
 				C10000000000000000000003 /* TaskWidgetSnapshot.swift in Sources */,
 				C10000000000000000000012 /* SubscriptionUsageSnapshot.swift in Sources */,
 				C10000000000000000000004 /* ShareInbox.swift in Sources */,
+				E10000000000000000000001 /* t3_highlights.c in Sources */,
+				E10000000000000000000002 /* highlights.c in Sources */,
+				E10000000000000000000003 /* wasm-rt-impl.c in Sources */,
+				E10000000000000000000004 /* wasm-rt-mem-impl.c in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -653,7 +676,22 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 63;
 				ENABLE_PREVIEWS = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu99;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+					"WASM_RT_USE_MMAP=0",
+					"WASM_RT_MEMCHECK_BOUNDS_CHECK=1",
+					"WASM_RT_SKIP_SIGNAL_RECOVERY=1",
+				);
 				GENERATE_INFOPLIST_FILE = YES;
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/Vendor/t3-highlights",
+					"$(SRCROOT)/Vendor/t3-highlights/Vendor",
+					"$(SRCROOT)/Vendor/t3-highlights/Vendor/highlights",
+					"$(SRCROOT)/Vendor/t3-highlights/Vendor/wasm2c",
+				);
 				INFOPLIST_FILE = Resources/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "T3 Swift Dev";
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
@@ -691,6 +729,7 @@
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
 				SUPPORTS_MACCATALYST = NO;
 				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = "Vendor/t3-highlights/T3Code-Bridging-Header.h";
 				SWIFT_VERSION = 5.0;
 				T3CODE_APP_GROUP_IDENTIFIER = group.com.t3tools.t3code.swiftui.debug;
 				T3CODE_URL_SCHEME = t3code-swiftui-dev;
@@ -708,7 +747,21 @@
 				CODE_SIGN_ENTITLEMENTS = Extensions/Shared/T3Code.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 63;
+				GCC_C_LANGUAGE_STANDARD = gnu99;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"WASM_RT_USE_MMAP=0",
+					"WASM_RT_MEMCHECK_BOUNDS_CHECK=1",
+					"WASM_RT_SKIP_SIGNAL_RECOVERY=1",
+				);
 				GENERATE_INFOPLIST_FILE = YES;
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/Vendor/t3-highlights",
+					"$(SRCROOT)/Vendor/t3-highlights/Vendor",
+					"$(SRCROOT)/Vendor/t3-highlights/Vendor/highlights",
+					"$(SRCROOT)/Vendor/t3-highlights/Vendor/wasm2c",
+				);
 				INFOPLIST_FILE = Resources/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "T3 Code SwiftUI";
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
@@ -747,6 +800,7 @@
 				SUPPORTS_MACCATALYST = NO;
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_OBJC_BRIDGING_HEADER = "Vendor/t3-highlights/T3Code-Bridging-Header.h";
 				SWIFT_VERSION = 5.0;
 				T3CODE_APP_GROUP_IDENTIFIER = group.com.t3tools.t3code.swiftui;
 				T3CODE_URL_SCHEME = t3code-swiftui;
@@ -1020,6 +1074,12 @@
 		C40000000000000000000010 /* T3CodeShare.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = T3CodeShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		C40000000000000000000011 /* ExtensionContractTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExtensionContractTests.swift; sourceTree = "<group>"; };
 		D40000000000000000000001 /* GhosttyKit.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = GhosttyKit.xcframework; path = Vendor/libghostty/GhosttyKit.xcframework; sourceTree = "<group>"; };
+		E40000000000000000000001 /* t3_highlights.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = t3_highlights.c; sourceTree = "<group>"; };
+		E40000000000000000000002 /* highlights.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = highlights.c; path = Vendor/highlights/highlights.c; sourceTree = "<group>"; };
+		E40000000000000000000003 /* wasm-rt-impl.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = "wasm-rt-impl.c"; path = "Vendor/wasm2c/wasm-rt-impl.c"; sourceTree = "<group>"; };
+		E40000000000000000000004 /* wasm-rt-mem-impl.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; name = "wasm-rt-mem-impl.c"; path = "Vendor/wasm2c/wasm-rt-mem-impl.c"; sourceTree = "<group>"; };
+		E40000000000000000000005 /* T3Code-Bridging-Header.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = "T3Code-Bridging-Header.h"; sourceTree = "<group>"; };
+		E40000000000000000000006 /* t3_highlights.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = t3_highlights.h; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 	};
 	rootObject = A90000000000000000000001 /* Project object */;

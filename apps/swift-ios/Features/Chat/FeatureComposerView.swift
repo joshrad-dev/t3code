@@ -132,6 +132,8 @@ struct FeatureComposerView: View {
     private let onApplyPromptSuggestion: ((FeaturePromptSuggestion) -> Void)?
     private let onDismissPromptSuggestion: (() -> Void)?
     private let onForceStop: (() -> Void)?
+    private let allowSideChat: Bool
+    private let onTranscribeVoice: (@MainActor (Data) async throws -> String)?
     private let isSending: Bool
     private let isSendEnabled: Bool
     private let composerEnterBehavior: FeatureComposerEnterBehavior
@@ -208,6 +210,8 @@ struct FeatureComposerView: View {
         onApplyPromptSuggestion: ((FeaturePromptSuggestion) -> Void)? = nil,
         onDismissPromptSuggestion: (() -> Void)? = nil,
         onForceStop: (() -> Void)? = nil,
+        allowSideChat: Bool = false,
+        onTranscribeVoice: (@MainActor (Data) async throws -> String)? = nil,
         isSendEnabled: Bool = true,
         composerEnterBehavior: FeatureComposerEnterBehavior = .send,
         retainedAttachmentCount: Int = 0,
@@ -247,6 +251,8 @@ struct FeatureComposerView: View {
         self.onApplyPromptSuggestion = onApplyPromptSuggestion
         self.onDismissPromptSuggestion = onDismissPromptSuggestion
         self.onForceStop = onForceStop
+        self.allowSideChat = allowSideChat
+        self.onTranscribeVoice = onTranscribeVoice
         self.isSending = isSending
         self.isSendEnabled = isSendEnabled
         self.composerEnterBehavior = composerEnterBehavior
@@ -343,6 +349,7 @@ struct FeatureComposerView: View {
                 await updatePathSearch()
             }
             .onAppear {
+                voiceInputController.configureServerTranscription(onTranscribeVoice)
                 synchronizeVoiceDraft(ownerChanged: false)
             }
             .onDisappear {
@@ -368,6 +375,7 @@ struct FeatureComposerView: View {
                 contextImportTask?.cancel()
             }
             .t3OnChange(of: environmentID) {
+                voiceInputController.configureServerTranscription(onTranscribeVoice)
                 contextImportTask?.cancel()
                 pastedTextTask?.cancel()
                 pastedTextGeneration = UUID()
@@ -1341,6 +1349,7 @@ struct FeatureComposerView: View {
             pathEntries: pathEntries,
             allowProviderSwitch: allowProviderSwitch,
             allowInteractionMode: allowsInteractionMode,
+            allowSideChat: allowSideChat,
             linkedPullRequests: linkedPullRequests,
             repository: repository
         ).filter { item in
@@ -1417,6 +1426,9 @@ struct FeatureComposerView: View {
             case .modelCommand:
                 guard isModelSelectionEnabled else { return }
                 replacement = "/model "
+            case let .sideChatCommand(name):
+                guard allowSideChat else { return }
+                replacement = "/\(name) "
             case let .interactionMode(mode):
                 guard allowsInteractionMode else { return }
                 onInteractionModeChange?(mode)

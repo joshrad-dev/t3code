@@ -2891,6 +2891,106 @@ final class NativeFeatureClient: FeatureClient, FeatureDeviceManaging,
         }
     }
 
+    func transcribeVoice(pcmFloat32: Data, environmentID: String?) async throws -> String {
+        let targetClient: T3Client
+        if let environmentID, !environmentID.isEmpty {
+            targetClient = try await environmentServiceClient(environmentID: environmentID)
+        } else {
+            targetClient = try requireClient()
+        }
+        try await requireScope("orchestration:operate", client: targetClient)
+        return try await targetClient.transcribeSpeech(pcmFloat32: pcmFloat32)
+    }
+
+    func createSideChat(fromThreadID: String, prompt: String) async throws -> FeatureThread {
+        let route = try threadRoute(for: fromThreadID)
+        try await requireScope("orchestration:operate", client: route.client)
+        let capabilities = await route.client.currentCapabilities()
+            ?? threadCapabilities(for: route.client.environment)
+        guard capabilities?.supportsSideChats == true else {
+            throw FeatureCapabilityUnavailable("Side chats")
+        }
+        let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmedPrompt.isEmpty else {
+            throw NativeFeatureClientError.emptySideChatPrompt
+        }
+        let sourceShell = shellsByEnvironmentID[route.environmentID]?.threads
+            .first(where: { $0.id == route.wireID })
+        let generation = environmentGeneration
+        let targetWireID = UUID().uuidString.lowercased()
+        let targetUIID = FeatureScopedID.thread(
+            environmentID: route.environmentID,
+            wireID: targetWireID
+        )
+        let title = "Side chat"
+        _ = try await route.client.forkThread(
+            sourceThreadID: route.wireID,
+            targetThreadID: targetWireID,
+            title: title,
+            sideChat: true
+        )
+        provisionalThreadRoutes[targetUIID] = ProvisionalThreadRoute(
+            environmentID: route.environmentID,
+            wireID: targetWireID
+        )
+
+        let runtimeMode = sourceShell?.runtimeMode ?? .fullAccess
+        let modelSelection = sourceShell?.modelSelection
+        do {
+            _ = try await route.client.sendTurn(
+                threadID: targetWireID,
+                text: trimmedPrompt,
+                runtimeMode: runtimeMode,
+                interactionMode: .default,
+                model: modelSelection
+            )
+        } catch {
+            _ = try? await route.client.delete(threadID: targetWireID)
+            provisionalThreadRoutes[targetUIID] = nil
+            throw error
+        }
+
+        if let refreshedShell = try? await route.client.shellSnapshot() {
+            guard isKnownClient(
+                route.client,
+                environmentID: route.environmentID,
+                generation: generation
+            ) else {
+                throw CancellationError()
+            }
+            let shell = newestShell(refreshedShell, for: route.client.environment)
+            await emitSnapshot(shell, client: route.client, expectedGeneration: generation)
+            if let created = shell.threads.first(where: { $0.id == targetWireID }) {
+                provisionalThreadRoutes[targetUIID] = nil
+                return mapThread(created, environment: route.client.environment)
+            }
+        }
+        let environment = route.client.environment
+        let projectID = sourceShell.map {
+            FeatureScopedID.project(environmentID: route.environmentID, wireID: $0.projectId)
+        } ?? ""
+        return FeatureThread(
+            id: targetUIID,
+            wireID: targetWireID,
+            parentThreadID: route.uiID,
+            isSideChat: true,
+            relationshipToParent: "fork",
+            projectID: projectID,
+            environmentID: environment.id,
+            environmentName: environment.label,
+            title: title,
+            branch: sourceShell?.branch,
+            worktreePath: sourceShell?.worktreePath,
+            state: .working,
+            providerID: modelSelection?.instanceId,
+            providerName: modelSelection.map { UsageLimitsPresentation.providerLabel(driver: $0.instanceId) },
+            modelID: modelSelection?.model,
+            modelOptions: modelSelection.map { mapOptionSelections($0.options) } ?? [],
+            runtimeMode: mapRuntimeMode(runtimeMode),
+            interactionMode: .standard
+        )
+    }
+
     private func activeRunID(for route: NativeThreadRoute) -> String? {
         if activeThreadID == route.uiID,
            let turnID = activeRawThread?.session?.activeTurnId,
@@ -4653,6 +4753,8 @@ final class NativeFeatureClient: FeatureClient, FeatureDeviceManaging,
     ) -> OrchestrationThreadShell {
         OrchestrationThreadShell(
             relationshipToParent: thread.relationshipToParent,
+            parentThreadId: thread.parentThreadId,
+            isSideChat: thread.isSideChat,
             id: thread.id,
             projectId: thread.projectId,
             title: thread.title,
@@ -6874,6 +6976,10 @@ final class NativeFeatureClient: FeatureClient, FeatureDeviceManaging,
         return applyingSubagentRequests(FeatureThread(
             id: FeatureScopedID.thread(environmentID: environment.id, wireID: thread.id),
             wireID: thread.id,
+            parentThreadID: thread.parentThreadId.map {
+                FeatureScopedID.thread(environmentID: environment.id, wireID: $0)
+            },
+            isSideChat: thread.isSideChat == true,
             relationshipToParent: thread.relationshipToParent,
             projectID: FeatureScopedID.project(
                 environmentID: environment.id,
@@ -6994,6 +7100,10 @@ final class NativeFeatureClient: FeatureClient, FeatureDeviceManaging,
         return applyingSubagentRequests(FeatureThread(
             id: FeatureScopedID.thread(environmentID: environment.id, wireID: thread.id),
             wireID: thread.id,
+            parentThreadID: (thread.parentThreadId ?? shell?.parentThreadId).map {
+                FeatureScopedID.thread(environmentID: environment.id, wireID: $0)
+            },
+            isSideChat: (thread.isSideChat ?? shell?.isSideChat) == true,
             relationshipToParent: thread.relationshipToParent,
             projectID: FeatureScopedID.project(
                 environmentID: environment.id,
@@ -7871,6 +7981,12 @@ final class NativeFeatureClient: FeatureClient, FeatureDeviceManaging,
             thread.latestTurnCompletedAt = lifecycle.latestRunCompletedAt.flatMap(parseValidDate)
         }
         thread.relationshipToParent = shell.relationshipToParent
+        if let environmentID = thread.environmentID {
+            thread.parentThreadID = shell.parentThreadId.map {
+                FeatureScopedID.thread(environmentID: environmentID, wireID: $0)
+            }
+        }
+        thread.isSideChat = shell.isSideChat == true
         thread.title = shell.title
         thread.isRegeneratingTitle = shell.titleRegeneration != nil
         thread.isSettled = isSettled(shell.settledOverride, settledAt: shell.settledAt)
@@ -9201,9 +9317,12 @@ private enum NativeFeatureClientError: LocalizedError {
     case invalidAutomaticSettlementDays
     case remoteStatusUnavailable
     case invalidPullRequestLink
+    case emptySideChatPrompt
 
     var errorDescription: String? {
         switch self {
+        case .emptySideChatPrompt:
+            "Enter a prompt to start a side chat."
         case .invalidPullRequestLink:
             "Use a supported pull request URL. Older servers need a project for its repository."
         case .notConnected: "Connect to a T3 environment first."

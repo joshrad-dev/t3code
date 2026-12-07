@@ -159,10 +159,12 @@ public struct EnvironmentDescriptor: Codable, Equatable, Sendable {
         public var databaseStorage: Bool? = nil
         public var threadStop: Bool? = nil
         public var threadForceStop: Bool? = nil
+        public let sideChats: Bool?
 
         public var supportsConnectionProbe: Bool { connectionProbe == true }
         public var supportsThreadStop: Bool { threadStop == true }
         public var supportsThreadForceStop: Bool { threadForceStop == true }
+        public var supportsSideChats: Bool { sideChats == true }
 
         private enum CodingKeys: String, CodingKey {
             case repositoryIdentity
@@ -194,7 +196,7 @@ public struct EnvironmentDescriptor: Codable, Equatable, Sendable {
             case projectCloneTracking, worktreesDirectory, serverBrowser
             case serverResolvedCommandContext
             case commandOutputStreaming, projectProviderInstanceOverrides, storageCleanupRun, databaseStorage
-            case threadStop, threadForceStop
+            case threadStop, threadForceStop, sideChats
         }
 
         public init(from decoder: any Decoder) throws {
@@ -212,6 +214,7 @@ public struct EnvironmentDescriptor: Codable, Equatable, Sendable {
             databaseStorage = try container.decodeIfPresent(Bool.self, forKey: .databaseStorage)
             threadStop = try container.decodeIfPresent(Bool.self, forKey: .threadStop)
             threadForceStop = try container.decodeIfPresent(Bool.self, forKey: .threadForceStop)
+            sideChats = try container.decodeIfPresent(Bool.self, forKey: .sideChats)
             projectCloneTracking = try container.decodeIfPresent(Bool.self, forKey: .projectCloneTracking)
             serverResolvedCommandContext = try container.decodeIfPresent(Bool.self, forKey: .serverResolvedCommandContext)
             repositoryIdentity =
@@ -585,6 +588,8 @@ public struct ThreadTitleRegeneration: Codable, Equatable, Sendable {
 public struct OrchestrationThreadShell: Codable, Identifiable, Equatable, Sendable {
     public var v2SubagentRequestSource: OrchestrationV2SubagentRequestSource? = nil
     public var relationshipToParent: String? = nil
+    public var parentThreadId: String? = nil
+    public var isSideChat: Bool? = nil
     public let id: String
     public let projectId: String
     public let title: String
@@ -678,6 +683,8 @@ public struct CheckpointSummary: Codable, Equatable, Sendable {
 
 public struct OrchestrationThread: Codable, Identifiable, Equatable, Sendable {
     public var relationshipToParent: String? = nil
+    public var parentThreadId: String? = nil
+    public var isSideChat: Bool? = nil
     public let id: String
     public let projectId: String
     public let title: String

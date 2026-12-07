@@ -1333,6 +1333,7 @@ private struct PullRequestReactionsView: View {
 }
 
 private struct PullRequestFilesView: View {
+    @SwiftUI.Environment(\.colorScheme) private var colorScheme
     let diff: PullRequestDiffDocument
     let isLoading: Bool
     let isIncomplete: Bool
@@ -1342,7 +1343,12 @@ private struct PullRequestFilesView: View {
     var guideFocus: FeatureReviewGuideFileLocation? = nil
     @State private var commentingLine: PullRequestDiffSelection?
     @State private var selectedLine: PullRequestDiffSelection?
-    @State private var widestLineWidth: CGFloat?
+    @State private var payload = FeatureReviewDiffPayload(rows: [], tokensByRowId: [:])
+    @State private var collapsedFileIds: Set<String> = []
+    @State private var viewedFileIds: Set<String> = []
+    @State private var collapsedCommentIds: Set<String> = []
+    @State private var scrollTarget: FeatureReviewDiffScrollTarget?
+    @State private var scrollToken = 0
 
     private static let inset: CGFloat = 16
 
@@ -1365,8 +1371,44 @@ private struct PullRequestFilesView: View {
             } else if diff.files.isEmpty {
                 T3ContentUnavailableView("No diff available", systemImage: "doc.text.magnifyingglass")
             } else {
-                lines
+                FeatureReviewDiffCanvasView(
+                    contentResetKey: contentResetKey,
+                    rows: payload.rows,
+                    tokensByRowId: payload.tokensByRowId,
+                    colorScheme: colorScheme,
+                    collapsedFileIds: collapsedFileIds,
+                    viewedFileIds: viewedFileIds,
+                    selectedRowIds: focusedRowIDs,
+                    collapsedCommentIds: collapsedCommentIds,
+                    scrollTarget: scrollTarget,
+                    onPressLine: handleLinePress,
+                    onToggleFile: toggleFileCollapsed,
+                    onToggleViewedFile: toggleFileViewed,
+                    onToggleComment: toggleCommentCollapsed
+                )
             }
+        }
+        .task(id: payloadTaskKey) {
+            let currentDiff = diff
+            let currentDrafts = drafts
+            let isDark = colorScheme == .dark
+            guard !currentDiff.files.isEmpty else {
+                payload = FeatureReviewDiffPayload(rows: [], tokensByRowId: [:])
+                return
+            }
+            let built = await Task.detached(priority: .userInitiated) {
+                FeatureReviewDiffBuilder.buildPullRequestDocument(
+                    currentDiff,
+                    drafts: currentDrafts,
+                    isDark: isDark
+                )
+            }.value
+            guard !Task.isCancelled else { return }
+            payload = built
+            updateGuideScrollTarget()
+        }
+        .t3OnChange(of: guideFocus) { _, _ in
+            updateGuideScrollTarget()
         }
         .confirmationDialog(
             selectedLine.map { "\($0.file.path):\($0.line.displayLineNumber)" } ?? "",
@@ -1398,84 +1440,46 @@ private struct PullRequestFilesView: View {
         }
     }
 
-    /// One scroll view for both axes over one flat lazy stack, so only the rows
-    /// on screen are built. A horizontal scroll view per file made SwiftUI build
-    /// every line of a file as soon as any part of it came into view.
-    private var lines: some View {
-        GeometryReader { proxy in
-            let contentWidth = max(widestLineWidth ?? 0, proxy.size.width - Self.inset * 2)
-            let focusedFile = guideFileIndex
-            ScrollViewReader { scroll in
-                ScrollView([.horizontal, .vertical]) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        ScrollDirectionalLock().frame(width: 0, height: 0)
-                        // Lazy rows only measure what is on screen. Measuring the
-                        // widest line once keeps the content width stable while scrolling.
-                        if let widest = diff.widestLine {
-                            PullRequestDiffLineRow(line: widest, isFocused: false)
-                                .hidden()
-                                .frame(height: 0)
-                                .onGeometryChange(for: CGFloat.self, of: \.size.width) {
-                                    widestLineWidth = $0
-                                }
-                        }
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(diff.rows) { row in
-                                VStack(alignment: .leading, spacing: 0) {
-                                    if let line = row.line {
-                                        PullRequestDiffLineRow(
-                                            line: line,
-                                            isFocused: row.fileIndex == focusedFile && isGuideFocused(line)
-                                        )
-                                        .contentShape(Rectangle())
-                                        .onTapGesture { select(line, fileIndex: row.fileIndex) }
-                                    } else {
-                                        fileHeader(
-                                            diff.files[row.fileIndex],
-                                            isFirst: row.fileIndex == 0,
-                                            width: proxy.size.width - Self.inset * 2
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        .frame(width: contentWidth, alignment: .leading)
-                    }
-                    .padding(Self.inset)
-                }
-                .onAppear { scrollToGuideFocus(scroll) }
-                .t3OnChange(of: diff.rows) { _, _ in scrollToGuideFocus(scroll) }
-                .t3OnChange(of: guideFocus) { _, _ in scrollToGuideFocus(scroll) }
-            }
+    private var contentResetKey: String {
+        "\(diff.files.count):\(diff.files.first?.id ?? ""):\(diff.files.last?.id ?? "")"
+    }
+
+    private var payloadTaskKey: String {
+        "\(contentResetKey):\(drafts.count):\(drafts.last?.id.uuidString ?? ""):\(colorScheme == .dark ? "d" : "l")"
+    }
+
+    private func handleLinePress(_ event: ReviewDiffLinePressEvent) {
+        guard let file = diff.files.first(where: { $0.id == event.fileId }),
+              let line = file.lines.first(where: {
+                  FeatureReviewDiffBuilder.pullRequestRowID(fileID: file.id, lineID: $0.id) == event.rowId
+              }),
+              line.kind != .header else { return }
+        selectedLine = PullRequestDiffSelection(file: file, line: line)
+    }
+
+    private func toggleFileCollapsed(_ fileID: String) {
+        if collapsedFileIds.contains(fileID) {
+            collapsedFileIds.remove(fileID)
+        } else {
+            collapsedFileIds.insert(fileID)
         }
     }
 
-    private func fileHeader(_ file: PullRequestDiffFile, isFirst: Bool, width: CGFloat) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(file.path)
-                .font(T3Typography.supportingStrong.monospaced())
-                .foregroundStyle(T3Colors.textPrimary)
-                .frame(width: width, alignment: .leading)
-                .padding(.vertical, 10)
-                // Keeps the path on screen while the lines scroll sideways (iOS 17+).
-                .modifier(StickyDiffHeaderModifier(inset: Self.inset))
-            Divider().overlay(T3Colors.separator)
-        }
-        .padding(.top, isFirst ? 0 : 18)
-        // One menu per file. A menu per line costs one interaction per row.
-        .contextMenu {
-            Button("Copy file path", systemImage: "doc.on.doc") {
-                UIPasteboard.general.string = file.path
-            }
-            Button("Copy diff", systemImage: "doc.on.doc") {
-                UIPasteboard.general.string = file.lines.map(\.text).joined(separator: "\n")
-            }
+    private func toggleFileViewed(_ fileID: String) {
+        if viewedFileIds.contains(fileID) {
+            viewedFileIds.remove(fileID)
+        } else {
+            viewedFileIds.insert(fileID)
+            collapsedFileIds.insert(fileID)
         }
     }
 
-    private func select(_ line: PullRequestDiffLine, fileIndex: Int) {
-        guard line.kind != .header else { return }
-        selectedLine = PullRequestDiffSelection(file: diff.files[fileIndex], line: line)
+    private func toggleCommentCollapsed(_ commentID: String) {
+        if collapsedCommentIds.contains(commentID) {
+            collapsedCommentIds.remove(commentID)
+        } else {
+            collapsedCommentIds.insert(commentID)
+        }
     }
 
     private var guideFileIndex: Int? {
@@ -1483,76 +1487,42 @@ private struct PullRequestFilesView: View {
         return diff.files.firstIndex { $0.path == focus.path || $0.oldPath == focus.path }
     }
 
-    private func scrollToGuideFocus(_ proxy: ScrollViewProxy) {
+    private var focusedRowIDs: Set<String> {
+        guard let focus = guideFocus,
+              let start = focus.start,
+              let end = focus.end,
+              let side = focus.side,
+              let index = guideFileIndex else { return [] }
+        let file = diff.files[index]
+        return Set(
+            file.lines.compactMap { line in
+                let number = side == .old ? line.oldLine : line.newLine
+                guard let number, number >= start, number <= end else { return nil }
+                return FeatureReviewDiffBuilder.pullRequestRowID(fileID: file.id, lineID: line.id)
+            }
+        )
+    }
+
+    private func updateGuideScrollTarget() {
         guard let focus = guideFocus, let index = guideFileIndex else { return }
         let file = diff.files[index]
+        collapsedFileIds.remove(file.id)
+        scrollToken += 1
         if let start = focus.start, let side = focus.side,
            let line = file.lines.first(where: { (side == .old ? $0.oldLine : $0.newLine) == start }) {
-            proxy.scrollTo(PullRequestDiffRow.ID.line(line.id), anchor: .topLeading)
+            let rowID = FeatureReviewDiffBuilder.pullRequestRowID(fileID: file.id, lineID: line.id)
+            scrollTarget = FeatureReviewDiffScrollTarget(
+                destination: .row(rowID),
+                animated: true,
+                token: scrollToken
+            )
         } else {
-            proxy.scrollTo(PullRequestDiffRow.ID.file(file.id), anchor: .topLeading)
+            scrollTarget = FeatureReviewDiffScrollTarget(
+                destination: .file(file.id),
+                animated: true,
+                token: scrollToken
+            )
         }
-    }
-
-    /// The caller checks that the line belongs to the focused file.
-    private func isGuideFocused(_ line: PullRequestDiffLine) -> Bool {
-        guard let focus = guideFocus, let start = focus.start, let end = focus.end, let side = focus.side,
-              let number = side == .old ? line.oldLine : line.newLine else { return false }
-        return number >= start && number <= end
-    }
-}
-
-private struct StickyDiffHeaderModifier: ViewModifier {
-    let inset: CGFloat
-
-    func body(content: Content) -> some View {
-        if #available(iOS 17.0, *) {
-            content.visualEffect { view, geometry in
-                view.offset(x: max(0, inset - geometry.frame(in: .scrollView).minX))
-            }
-        } else {
-            content
-        }
-    }
-}
-
-/// SwiftUI has no directional lock for two-axis scroll views, so a slightly
-/// diagonal vertical swipe would also move the diff sideways.
-private struct ScrollDirectionalLock: UIViewRepresentable {
-    func makeUIView(context: Context) -> UIView { LockView() }
-    func updateUIView(_ uiView: UIView, context: Context) {}
-
-    private final class LockView: UIView {
-        override func didMoveToWindow() {
-            super.didMoveToWindow()
-            var view = superview
-            while let current = view, !(current is UIScrollView) { view = current.superview }
-            (view as? UIScrollView)?.isDirectionalLockEnabled = true
-        }
-    }
-}
-
-/// Inputs stay narrow so a tap or a guide focus change redraws only the rows it changes.
-private struct PullRequestDiffLineRow: View {
-    let line: PullRequestDiffLine
-    let isFocused: Bool
-
-    var body: some View {
-        HStack(spacing: 0) {
-            Text(line.oldLine.map(String.init) ?? "")
-                .frame(width: 42, alignment: .trailing)
-            Text(line.newLine.map(String.init) ?? "")
-                .frame(width: 42, alignment: .trailing)
-            Text(line.text)
-                .padding(.leading, 10)
-                .fixedSize(horizontal: true, vertical: false)
-        }
-        .font(T3Typography.code)
-        .t3CodeTextSize()
-        .foregroundStyle(line.foreground)
-        .padding(.vertical, 2)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(isFocused ? T3Colors.accent.opacity(0.12) : line.background)
     }
 }
 

@@ -268,12 +268,15 @@ struct FeatureDiffStatsLabel: View {
 }
 
 private struct FeatureDiffView: View {
+    @SwiftUI.Environment(\.colorScheme) private var colorScheme
     let client: any FeatureClient
     let threadID: String
     let file: FeatureReviewFile
     let onAppendComment: (ComposerContextRecord) async throws -> Void
 
     @State private var hydration: FeatureDiffHydration
+    @State private var payload = FeatureReviewDiffPayload(rows: [], tokensByRowId: [:])
+    @State private var wordWrap = false
     @State private var selectedLine: FeatureReviewLineSelection?
     @State private var rangeAnchor: FeatureReviewLineSelection?
     @State private var isCommenting = false
@@ -316,44 +319,29 @@ private struct FeatureDiffView: View {
                     description: Text("No line-level preview is available.")
                 )
             } else {
-                GeometryReader { proxy in
-                    ScrollView([.horizontal, .vertical]) {
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(hydration.lines) { line in
-                                FeatureDiffLineRow(
-                                    line: line,
-                                    isSelected: selectedLine?.contains(selection(for: line)) == true,
-                                    minimumWidth: proxy.size.width
-                                ) {
-                                    guard !isAppending, let selection = selection(for: line) else { return }
-                                    if let anchor = rangeAnchor {
-                                        guard let range = anchor.extending(to: selection) else { return }
-                                        selectedLine = range
-                                        rangeAnchor = nil
-                                    } else {
-                                        selectedLine = selection
-                                    }
-                                    openCommentComposer()
-                                } startRange: {
-                                    guard !isAppending, let selection = selection(for: line) else { return }
-                                    rangeAnchor = selection
-                                    selectedLine = selection
-                                    isCommenting = false
-                                    isCommentFocused = false
-                                }
-                            }
-                        }
-                        .frame(minWidth: proxy.size.width, alignment: .leading)
-                        .padding(.vertical, 8)
-                    }
-                }
+                FeatureReviewDiffCanvasView(
+                    contentResetKey: "\(file.id):\(hydration.lines.count)",
+                    rows: payload.rows,
+                    tokensByRowId: payload.tokensByRowId,
+                    colorScheme: colorScheme,
+                    wordWrap: wordWrap,
+                    selectedRowIds: selectedRowIDs,
+                    onPressLine: handleLinePress
+                )
             }
         }
         .background(T3Colors.background)
         .navigationTitle(file.path.split(separator: "/").last.map(String.init) ?? file.path)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                Button {
+                    wordWrap.toggle()
+                } label: {
+                    Image(systemName: wordWrap ? "text.alignleft" : "arrow.left.and.right.text.vertical")
+                }
+                .accessibilityLabel(wordWrap ? "Disable line wrapping" : "Wrap long lines")
+
                 Button {
                     rangeAnchor = nil
                     selectedLine = nil
@@ -413,6 +401,60 @@ private struct FeatureDiffView: View {
             }
         }
         .task(id: file.id) { await hydrate() }
+        .task(id: payloadTaskKey) {
+            let currentFile = file
+            let currentLines = hydration.lines
+            let isDark = colorScheme == .dark
+            guard !currentLines.isEmpty else {
+                payload = FeatureReviewDiffPayload(rows: [], tokensByRowId: [:])
+                return
+            }
+            let built = await Task.detached(priority: .userInitiated) {
+                FeatureReviewDiffBuilder.buildReviewFile(
+                    file: currentFile,
+                    lines: currentLines,
+                    isDark: isDark,
+                    includeFileHeader: false
+                )
+            }.value
+            guard !Task.isCancelled else { return }
+            payload = built
+        }
+    }
+
+    private var payloadTaskKey: String {
+        "\(file.id):\(hydration.lines.count):\(hydration.lines.first?.id ?? ""):\(hydration.lines.last?.id ?? ""):\(colorScheme == .dark ? "d" : "l")"
+    }
+
+    private var selectedRowIDs: Set<String> {
+        guard let selectedLine else { return [] }
+        return Set(
+            hydration.lines.compactMap { line in
+                selectedLine.contains(selection(for: line)) ? line.id : nil
+            }
+        )
+    }
+
+    private func handleLinePress(_ event: ReviewDiffLinePressEvent) {
+        guard !isAppending,
+              let line = hydration.lines.first(where: { $0.id == event.rowId }),
+              let selection = selection(for: line) else { return }
+        switch event.gesture {
+        case .tap:
+            if let anchor = rangeAnchor {
+                guard let range = anchor.extending(to: selection) else { return }
+                selectedLine = range
+                rangeAnchor = nil
+            } else {
+                selectedLine = selection
+            }
+            openCommentComposer()
+        case .longPress:
+            rangeAnchor = selection
+            selectedLine = selection
+            isCommenting = false
+            isCommentFocused = false
+        }
     }
 
     private var trimmedComment: String {
@@ -597,114 +639,5 @@ private struct FeatureDiffCommentComposer: View {
 
     private var trimmedComment: String {
         comment.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-}
-
-private struct FeatureDiffLineRow: View {
-    let line: FeatureDiffLine
-    let isSelected: Bool
-    let minimumWidth: CGFloat
-    let select: () -> Void
-    let startRange: () -> Void
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 0) {
-            if line.kind == .hunk {
-                Text(line.text)
-                    .foregroundStyle(.blue)
-                    .padding(.horizontal, 10)
-                    .fixedSize(horizontal: true, vertical: false)
-            } else {
-                lineNumber(line.oldLine)
-                lineNumber(line.newLine)
-                Text(prefix)
-                    .foregroundStyle(prefixColor)
-                    .frame(width: 18)
-                diffText
-                    .fixedSize(horizontal: true, vertical: false)
-                    .textSelection(.enabled)
-                    .padding(.trailing, 12)
-            }
-        }
-        .font(T3Typography.code)
-        .t3CodeTextSize()
-        .fixedSize(horizontal: true, vertical: false)
-        .frame(
-            minWidth: minimumWidth,
-            minHeight: line.kind == .hunk ? 30 : 22,
-            alignment: .leading
-        )
-        .background(isSelected ? T3Colors.accent.opacity(0.14) : background)
-        .overlay(alignment: .leading) {
-            if isSelected {
-                Rectangle()
-                    .fill(T3Colors.accent)
-                    .frame(width: 2)
-            }
-        }
-        .contentShape(Rectangle())
-        .onTapGesture(perform: select)
-        .onLongPressGesture(perform: startRange)
-        .accessibilityAction(named: "Start line range", startRange)
-        .accessibilityAction(named: "Add review comment", select)
-    }
-
-    private func lineNumber(_ value: Int?) -> some View {
-        Text(value.map(String.init) ?? "")
-            .foregroundStyle(.tertiary)
-            .frame(width: 48, alignment: .trailing)
-            .padding(.trailing, 7)
-            .accessibilityHidden(true)
-    }
-
-    private var prefix: String {
-        switch line.kind {
-        case .addition: "+"
-        case .deletion: "−"
-        case .context, .hunk: " "
-        }
-    }
-
-    private var prefixColor: Color {
-        switch line.kind {
-        case .addition: .green
-        case .deletion: .red
-        case .context, .hunk: .secondary
-        }
-    }
-
-    @ViewBuilder
-    private var diffText: some View {
-        if let spans = line.spans, !spans.isEmpty {
-            HStack(spacing: 0) {
-                ForEach(spans.indices, id: \.self) { index in
-                    let span = spans[index]
-                    Text(verbatim: span.text.isEmpty ? " " : span.text)
-                        .foregroundStyle(.primary)
-                        .fontWeight(span.kind == .changed ? .semibold : .regular)
-                        .background(span.kind == .changed ? changedSpanBackground : Color.clear)
-                }
-            }
-        } else {
-            Text(line.text.isEmpty ? " " : line.text)
-                .foregroundStyle(.primary)
-        }
-    }
-
-    private var changedSpanBackground: Color {
-        switch line.kind {
-        case .addition: Color.green.opacity(0.28)
-        case .deletion: Color.red.opacity(0.28)
-        case .context, .hunk: Color.clear
-        }
-    }
-
-    private var background: Color {
-        switch line.kind {
-        case .addition: Color.green.opacity(0.11)
-        case .deletion: Color.red.opacity(0.11)
-        case .hunk: Color.blue.opacity(0.08)
-        case .context: Color.clear
-        }
     }
 }

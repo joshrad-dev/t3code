@@ -822,10 +822,10 @@ struct DailyUXSidebarIndex {
         now: Date = .now,
         inboxReturns: FeatureInboxReturnTracker = .init()
     ) {
-        // Delegate children remain addressable through their parent, but do not
-        // become independent inbox tasks (the same rule as the web sidebar).
+        // Delegate children and side chats remain addressable through their parent,
+        // but do not become independent inbox tasks (the same rule as the web sidebar).
         let visible = snapshot.threads.filter { thread in
-            guard !thread.isArchived, !thread.isSubagent else { return false }
+            guard !thread.isArchived, !thread.isSubagent, !thread.isSideChat else { return false }
             return projectID == nil || thread.projectID == projectID
         }
         let available = visible.filter { !$0.isEffectivelySnoozed(at: now) }
@@ -880,6 +880,7 @@ struct DailyUXSidebarIndex {
             .filter { thread in
                 !thread.isArchived
                     && !thread.isSubagent
+                    && !thread.isSideChat
                     && !thread.isEffectivelySnoozed(at: now)
                     && !(thread.supportsSettlement == true && thread.isEffectivelySettled())
                     && (thread.pinnedAt != nil) == (section == .pinned)

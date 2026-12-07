@@ -299,6 +299,8 @@ public struct FeatureThreadSettlementFacts: Sendable, Equatable, Hashable, Codab
 public struct FeatureThread: Identifiable, Sendable, Equatable, Hashable, Codable {
     public var pendingSubagentRequest: OrchestrationV2PendingSubagentRequest? = nil
     public var childThreadInputs: [OrchestrationV2SubagentRequestTarget]? = nil
+    public var parentThreadID: String? = nil
+    public var isSideChat: Bool = false
     public var relationshipToParent: String? = nil
     public var isSubagent: Bool { relationshipToParent == "subagent" }
     public let id: String
@@ -365,6 +367,8 @@ public struct FeatureThread: Identifiable, Sendable, Equatable, Hashable, Codabl
     public init(
         id: String,
         wireID: String? = nil,
+        parentThreadID: String? = nil,
+        isSideChat: Bool = false,
         relationshipToParent: String? = nil,
         projectID: String,
         environmentID: String? = nil,
@@ -420,6 +424,8 @@ public struct FeatureThread: Identifiable, Sendable, Equatable, Hashable, Codabl
         self.goal = goal
         self.id = id
         self.wireID = wireID
+        self.parentThreadID = parentThreadID
+        self.isSideChat = isSideChat
         self.relationshipToParent = relationshipToParent
         self.projectID = projectID
         self.environmentID = environmentID

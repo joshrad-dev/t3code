@@ -127,6 +127,7 @@ private struct FeatureComposerCommandRow: View {
     private var iconName: String {
         switch item {
         case .modelCommand, .model: return "cpu"
+        case .sideChatCommand: return "bubble.left.and.bubble.right"
         case .interactionMode: return "list.bullet.clipboard"
         case .providerCommand: return "terminal"
         case let .skill(skill): return skill.source.systemImage

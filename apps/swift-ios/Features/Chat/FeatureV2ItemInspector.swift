@@ -112,24 +112,35 @@ struct FeatureV2WorkLogView: View {
         if items.count == 1, let item = items.first {
             FeatureV2ItemInspector(item: item, context: context, imageContext: imageContext, attachmentContext: attachmentContext, linkedID: message.id)
         } else {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 4) {
                 Button { state.toggle(message.id) } label: {
-                    HStack(spacing: 8) {
+                    HStack(spacing: 6) {
                         Image(systemName: state.expandedIDs.contains(message.id) ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
                         Text(message.activeWorkLabel ?? message.toolName ?? "Work log")
+                            .lineLimit(1)
+                        Text("(\(items.count))")
+                            .foregroundStyle(T3Colors.textTertiary)
+                            .monospacedDigit()
                         Spacer(minLength: 0)
                     }
-                    .frame(minHeight: T3Metrics.minimumTapTarget)
+                    .frame(minHeight: 30)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 if state.expandedIDs.contains(message.id) {
-                    LazyVStack(alignment: .leading, spacing: 8) {
+                    LazyVStack(alignment: .leading, spacing: 2) {
                         ForEach(items) { item in
                             FeatureV2ItemInspector(item: item, context: context, imageContext: imageContext, attachmentContext: attachmentContext)
                         }
                     }
                     .padding(.leading, 10)
+                    .overlay(alignment: .leading) {
+                        Rectangle()
+                            .fill(T3Colors.border)
+                            .frame(width: 2)
+                            .padding(.vertical, 2)
+                    }
                 }
             }
             .font(T3Typography.tool)
@@ -192,8 +203,10 @@ struct FeatureV2ItemInspector: View {
                     }
                     Spacer(minLength: 0)
                     Image(systemName: expanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(T3Colors.textTertiary)
                 }
-                .frame(minHeight: T3Metrics.minimumTapTarget, alignment: .leading)
+                .frame(minHeight: failure ? T3Metrics.minimumTapTarget : 30, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -216,7 +229,7 @@ struct FeatureV2ItemInspector: View {
         }
         .font(T3Typography.tool)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.vertical, 4)
+        .padding(.vertical, failure ? 4 : 2)
         .transaction { $0.animation = nil; $0.disablesAnimations = true }
     }
 
@@ -446,16 +459,47 @@ private struct FeatureV2HandoffEndpoints: View {
 struct FeatureV2TurnFoldButton: View {
     let id: String
     let label: String
+    var isLive: Bool = false
+    var activeStepLabel: String? = nil
     @ObservedObject var state: FeatureV2TimelineState
+
+    private var isExpanded: Bool {
+        state.expandedIDs.contains(id)
+    }
 
     var body: some View {
         Button { state.toggle(id) } label: {
-            Label(label, systemImage: state.expandedIDs.contains(id) ? "chevron.down" : "chevron.right")
-                .font(T3Typography.supporting)
-                .foregroundStyle(T3Colors.textSecondary)
-                .frame(minHeight: T3Metrics.minimumTapTarget)
+            HStack(spacing: 6) {
+                if isLive {
+                    Circle()
+                        .fill(T3Colors.statusRunning)
+                        .frame(width: 7, height: 7)
+                }
+                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 10, weight: .semibold))
+                Text(label)
+                    .font(T3Typography.supportingStrong)
+                    .lineLimit(1)
+                if isLive, !isExpanded, let activeStepLabel, !activeStepLabel.isEmpty {
+                    Text("— \(activeStepLabel)")
+                        .font(T3Typography.supporting)
+                        .foregroundStyle(T3Colors.textTertiary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(isLive ? T3Colors.textPrimary : T3Colors.textSecondary)
+            .padding(.horizontal, 10)
+            .frame(minHeight: 32)
+            .background(
+                isExpanded ? Color.clear : T3Colors.subtle,
+                in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+            )
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityValue(state.expandedIDs.contains(id) ? "Expanded" : "Collapsed")
+        .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
+        .accessibilityIdentifier("v2-fold-button-\(id)")
     }
 }

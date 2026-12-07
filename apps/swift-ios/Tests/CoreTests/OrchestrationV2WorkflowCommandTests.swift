@@ -81,4 +81,24 @@ struct OrchestrationV2WorkflowCommandTests {
             #expect(plan.requests.first?.payload["sourcePoint"] == point)
         }
     }
+
+    @Test
+    func sideChatForkDefaultsToLatestStableAndValidatesSideChatFlag() throws {
+        let command = OrchestrationV2Commands.fork(
+            sourceThreadID: "parent-thread", targetThreadID: "side-thread", title: "Quick question",
+            sideChat: true, commandID: "side-cmd"
+        )
+        let request = try #require(OrchestrationV2Commands.plan(command).requests.first)
+        #expect(request.payload == .object([
+            "type": .string("thread.fork"), "commandId": .string("side-cmd"),
+            "createdBy": .string("user"), "creationSource": .string("mobile"),
+            "sourceThreadId": .string("parent-thread"), "targetThreadId": .string("side-thread"),
+            "sourcePoint": .object(["type": .string("latest_stable")]),
+            "title": .string("Quick question"),
+            "sideChat": .bool(true),
+        ]))
+        #expect(throws: OrchestrationV2Commands.AdapterError.invalidField("sideChat")) {
+            try OrchestrationV2Commands.plan(V2Fixture.patch(command, ["sideChat": .string("yes")]))
+        }
+    }
 }

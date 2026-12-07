@@ -84,6 +84,8 @@ public enum OrchestrationV2Presentation {
         }
         var presented = OrchestrationThreadShell(
             relationshipToParent: t.lineage.relationshipToParent,
+            parentThreadId: t.lineage.parentThreadId,
+            isSideChat: t.isSideChat ? true : nil,
             id: t.id, projectId: t.projectId, title: t.title, modelSelection: t.modelSelection,
             runtimeMode: t.runtimeMode, interactionMode: t.interactionMode, branch: t.branch,
             worktreePath: t.worktreePath, linkedPullRequest: t.linkedPullRequest,
@@ -195,6 +197,8 @@ public enum OrchestrationV2Presentation {
         let lastError = providerSession?.lastError ?? failure?.message
         var native = OrchestrationThread(
             relationshipToParent: t.lineage.relationshipToParent,
+            parentThreadId: t.lineage.parentThreadId,
+            isSideChat: t.isSideChat ? true : nil,
             id: t.id, projectId: t.projectId, title: t.title, modelSelection: t.modelSelection,
             runtimeMode: t.runtimeMode, interactionMode: t.interactionMode, branch: t.branch,
             worktreePath: t.worktreePath, linkedPullRequest: t.linkedPullRequest,

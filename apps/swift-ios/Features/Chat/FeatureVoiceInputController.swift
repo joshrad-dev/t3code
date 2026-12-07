@@ -142,7 +142,9 @@ final class FeatureVoiceInputController: ObservableObject {
     @Published private(set) var recordingStartedAt: Date?
     @Published private(set) var pendingCommit: FeatureVoiceTranscriptCommit?
 
-    private let adapter: any FeatureVoiceInputAdapter
+    private var adapter: any FeatureVoiceInputAdapter
+    private var serverTranscribe: (@MainActor (Data) async throws -> String)?
+    private var hasConfiguredServerAdapter = false
     private var currentDraft: FeatureVoiceDraftSnapshot?
     private var capturedDraft: FeatureVoiceDraftSnapshot?
     private var operationID: UUID?
@@ -154,6 +156,25 @@ final class FeatureVoiceInputController: ObservableObject {
     }
 
     var isSupported: Bool { adapter.isSupported }
+
+    func configureServerTranscription(_ transcribe: (@MainActor (Data) async throws -> String)?) {
+        serverTranscribe = transcribe
+        guard transcribe != nil, !hasConfiguredServerAdapter else { return }
+        hasConfiguredServerAdapter = true
+        let wasSupported = adapter.isSupported
+        adapter = ServerVoiceInputAdapter(
+            fallback: adapter,
+            transcribe: { [weak self] pcm in
+                guard let transcribe = self?.serverTranscribe else {
+                    throw FeatureCapabilityUnavailable("Server voice transcription")
+                }
+                return try await transcribe(pcm)
+            }
+        )
+        if adapter.isSupported != wasSupported {
+            objectWillChange.send()
+        }
+    }
 
     var isBusy: Bool {
         phase == .preparing || phase == .recording || phase == .transcribing

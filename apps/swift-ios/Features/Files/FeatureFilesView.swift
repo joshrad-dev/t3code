@@ -297,7 +297,7 @@ private struct FeatureFilePreviewView: View {
     @State private var wrapsLines = false
     @State private var refreshVersion = 0
     @State private var content: FeatureFileContent?
-    @State private var sourceLines: [FeatureSourceLine] = []
+    @State private var sourceLines: [FeatureHighlightedFileLine] = []
     @State private var assetURL: URL?
     @State private var errorMessage: String?
     @State private var isLoading = true
@@ -507,10 +507,17 @@ private struct FeatureFilePreviewView: View {
             } else {
                 let loaded = try await client.readFile(threadID: threadID, path: entry.path)
                 try Task.checkCancellation()
-                let lines: [FeatureSourceLine]
+                let lines: [FeatureHighlightedFileLine]
                 if mode == .source {
+                    let filePath = entry.path
+                    let fileLanguage = loaded.language
+                    let fileText = loaded.text
                     lines = await Task.detached(priority: .userInitiated) {
-                        FeatureSourceHighlighter.lines(text: loaded.text, language: loaded.language ?? "plain")
+                        FeatureFileSyntaxHighlighter.lines(
+                            text: fileText,
+                            language: fileLanguage,
+                            filePath: filePath
+                        )
                     }.value
                 } else {
                     lines = []
@@ -531,8 +538,78 @@ private struct FeatureFilePreviewView: View {
     }
 }
 
+struct FeatureHighlightedFileLine: Identifiable, Equatable, Sendable {
+    struct Segment: Equatable, Sendable {
+        let text: String
+        let tokenID: UInt32
+        let fontStyle: T3SyntaxFontStyle
+
+        var isPlain: Bool { tokenID == 0 && fontStyle.isEmpty }
+    }
+
+    let number: Int
+    let segments: [Segment]
+
+    var id: Int { number }
+}
+
+enum FeatureFileSyntaxHighlighter {
+    static let maximumHighlightedUTF16Length = 250_000
+    static let maximumHighlightedLines = 5_000
+
+    static func lines(
+        text: String,
+        language: String?,
+        filePath: String?
+    ) -> [FeatureHighlightedFileLine] {
+        guard !text.isEmpty else { return [] }
+        let withinLengthCap = text.utf16.count <= maximumHighlightedUTF16Length
+        let supportsGrammar = withinLengthCap
+            && T3SyntaxHighlighter.shared.supports(language: language, filePath: filePath)
+
+        if supportsGrammar {
+            var lineCount = 1
+            for byte in text.utf8 where byte == 0x0A {
+                lineCount += 1
+                if lineCount > maximumHighlightedLines { break }
+            }
+            if lineCount <= maximumHighlightedLines {
+                let grouped = T3SyntaxHighlighter.shared.lineTokens(
+                    for: text,
+                    language: language,
+                    filePath: filePath
+                )
+                return grouped.enumerated().map { index, tokens in
+                    let segments = tokens.map { token in
+                        FeatureHighlightedFileLine.Segment(
+                            text: token.text,
+                            tokenID: token.tokenID,
+                            fontStyle: token.fontStyle
+                        )
+                    }
+                    return FeatureHighlightedFileLine(number: index + 1, segments: segments)
+                }
+            }
+        }
+
+        return plainLines(for: text)
+    }
+
+    private static func plainLines(for text: String) -> [FeatureHighlightedFileLine] {
+        let rawLines = text.split(separator: "\n", omittingEmptySubsequences: false)
+        return rawLines.enumerated().map { index, substring in
+            let cleaned = substring.hasSuffix("\r") ? substring.dropLast() : substring
+            let lineText = String(cleaned)
+            let segments: [FeatureHighlightedFileLine.Segment] = lineText.isEmpty
+                ? []
+                : [.init(text: lineText, tokenID: 0, fontStyle: [])]
+            return FeatureHighlightedFileLine(number: index + 1, segments: segments)
+        }
+    }
+}
+
 private struct FeatureSourceTextView: View {
-    let lines: [FeatureSourceLine]
+    let lines: [FeatureHighlightedFileLine]
     let wrapsLines: Bool
     let initialLine: Int?
 
@@ -579,27 +656,28 @@ private struct FeatureSourceTextView: View {
 }
 
 private struct FeatureHighlightedSourceLine: View {
-    let line: FeatureSourceLine
+    let line: FeatureHighlightedFileLine
 
     var body: some View {
         renderedText
     }
 
     private var renderedText: Text {
-        guard !line.spans.isEmpty else { return Text(" ") }
-        return line.spans.reduce(Text("")) { output, span in
-            output + Text(verbatim: span.text).foregroundColor(color(for: span.kind))
-        }
-    }
-
-    private func color(for kind: FeatureSourceTokenKind) -> Color {
-        switch kind {
-        case .plain: T3Colors.textPrimary.opacity(0.92)
-        case .comment: T3Colors.textTertiary
-        case .keyword: T3Colors.syntaxKeyword
-        case .literal: T3Colors.syntaxLiteral
-        case .number: T3Colors.syntaxNumber
-        case .property: T3Colors.syntaxProperty
+        guard !line.segments.isEmpty else { return Text(" ") }
+        return line.segments.reduce(Text("")) { output, segment in
+            var piece = Text(verbatim: segment.text)
+                .foregroundColor(
+                    segment.tokenID == 0
+                        ? T3Colors.textPrimary.opacity(0.92)
+                        : Color(uiColor: T3SyntaxHighlighter.uiColor(forTokenID: segment.tokenID))
+                )
+            if segment.fontStyle.contains(.italic) {
+                piece = piece.italic()
+            }
+            if segment.fontStyle.contains(.bold) {
+                piece = piece.bold()
+            }
+            return output + piece
         }
     }
 }

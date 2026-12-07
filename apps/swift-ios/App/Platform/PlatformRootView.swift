@@ -1,24 +1,139 @@
 import SwiftUI
 
+/// Coordinates app-wide lifecycle and side effects across multiple iPadOS scenes
+/// so backgrounding one window does not disconnect active sibling windows and
+/// notifications, haptics, route mailbox delivery, and share sheets run once.
+@MainActor
+final class PlatformSceneCoordinator: ObservableObject {
+    static let shared = PlatformSceneCoordinator()
+
+    struct SceneTransition: Equatable, Sendable {
+        let becameAppActive: Bool
+        let enteredAppBackground: Bool
+    }
+
+    @Published private(set) var openSceneIDs: [UUID] = []
+    @Published private(set) var activeSceneIDs: Set<UUID> = []
+    @Published private(set) var lastActiveSceneID: UUID?
+
+    private var scenePhases: [UUID: ScenePhase] = [:]
+    private var isAppBackgrounded = false
+
+    // App-wide observation state shared across windows so handoff between scenes
+    // never replays prior thread transitions or notification prompts.
+    var previousThreadMembership: [PlatformRecentThreadChangeKey] = []
+    var previousThreadStates: [String: FeatureThreadState]?
+    var lastNotificationPreference: Bool?
+    var recentThreadsPersistenceTask: Task<Void, Never>?
+
+    init() {}
+
+    var hasActiveScene: Bool { !activeSceneIDs.isEmpty }
+
+    var primarySceneID: UUID? {
+        if let lastActiveSceneID, activeSceneIDs.contains(lastActiveSceneID) {
+            return lastActiveSceneID
+        }
+        if let firstActive = openSceneIDs.first(where: { activeSceneIDs.contains($0) }) {
+            return firstActive
+        }
+        if let lastActiveSceneID, openSceneIDs.contains(lastActiveSceneID) {
+            return lastActiveSceneID
+        }
+        return openSceneIDs.first
+    }
+
+    func isPrimaryScene(_ sceneID: UUID) -> Bool {
+        guard let primarySceneID else { return true }
+        return primarySceneID == sceneID
+    }
+
+    func register(sceneID: UUID, phase: ScenePhase) {
+        if !openSceneIDs.contains(sceneID) {
+            openSceneIDs.append(sceneID)
+        }
+        scenePhases[sceneID] = phase
+        if phase == .active {
+            activeSceneIDs.insert(sceneID)
+            lastActiveSceneID = sceneID
+            isAppBackgrounded = false
+        } else {
+            activeSceneIDs.remove(sceneID)
+        }
+    }
+
+    @discardableResult
+    func scenePhaseChanged(sceneID: UUID, phase: ScenePhase) -> SceneTransition {
+        if !openSceneIDs.contains(sceneID) {
+            openSceneIDs.append(sceneID)
+        }
+        let hadActiveScene = !activeSceneIDs.isEmpty
+        scenePhases[sceneID] = phase
+
+        switch phase {
+        case .active:
+            activeSceneIDs.insert(sceneID)
+            lastActiveSceneID = sceneID
+            isAppBackgrounded = false
+            return SceneTransition(becameAppActive: !hadActiveScene, enteredAppBackground: false)
+        case .inactive:
+            activeSceneIDs.remove(sceneID)
+            return SceneTransition(becameAppActive: false, enteredAppBackground: false)
+        case .background:
+            activeSceneIDs.remove(sceneID)
+            let allBackgrounded = !scenePhases.isEmpty
+                && scenePhases.values.allSatisfy { $0 == .background }
+            let enteredBackground = allBackgrounded && !isAppBackgrounded
+            if allBackgrounded {
+                isAppBackgrounded = true
+            }
+            return SceneTransition(becameAppActive: false, enteredAppBackground: enteredBackground)
+        @unknown default:
+            activeSceneIDs.remove(sceneID)
+            return SceneTransition(becameAppActive: false, enteredAppBackground: false)
+        }
+    }
+
+    @discardableResult
+    func unregister(sceneID: UUID) -> SceneTransition {
+        openSceneIDs.removeAll { $0 == sceneID }
+        activeSceneIDs.remove(sceneID)
+        scenePhases.removeValue(forKey: sceneID)
+        if lastActiveSceneID == sceneID {
+            lastActiveSceneID = openSceneIDs.last(where: { activeSceneIDs.contains($0) })
+                ?? openSceneIDs.last
+        }
+        let allBackgrounded = !scenePhases.isEmpty
+            && scenePhases.values.allSatisfy { $0 == .background }
+        let enteredBackground = allBackgrounded && !isAppBackgrounded
+        if allBackgrounded {
+            isAppBackgrounded = true
+        }
+        return SceneTransition(becameAppActive: false, enteredAppBackground: enteredBackground)
+    }
+}
+
 struct PlatformRootView: View {
     @SwiftUI.Environment(\.scenePhase) private var scenePhase
     @ObservedObject private var model: FeatureRootModel
+    @ObservedObject private var sceneCoordinator: PlatformSceneCoordinator
 
+    @State private var sceneID = UUID()
     @State private var navigationRequest: FeatureWorkspaceNavigationRequest?
     @State private var pendingRoute: PlatformRoute?
     @State private var missingPromptRepository: PlatformNewThreadLink?
     @State private var missingPromptEnvironmentID: String?
-    @State private var previousThreadMembership: [PlatformRecentThreadChangeKey] = []
-    @State private var previousThreadStates: [String: FeatureThreadState]?
-    @State private var lastNotificationPreference: Bool?
     @StateObject private var incomingShareCoordinator = PlatformIncomingShareCoordinator()
     @State private var incomingShareNeedsProject = false
     @State private var importedShareProjectID: String?
-    @State private var recentThreadsPersistenceTask: Task<Void, Never>?
     @State private var subscriptionUsage = PlatformSubscriptionUsageCoordinator()
 
-    init(model: FeatureRootModel) {
+    init(
+        model: FeatureRootModel,
+        sceneCoordinator: PlatformSceneCoordinator = .shared
+    ) {
         self.model = model
+        self.sceneCoordinator = sceneCoordinator
     }
 
     var body: some View {
@@ -30,6 +145,18 @@ struct PlatformRootView: View {
                 navigationRequest = nil
             }
         )
+        .environment(\.platformSceneID, sceneID)
+        .onAppear {
+            sceneCoordinator.register(sceneID: sceneID, phase: scenePhase)
+        }
+        .onDisappear {
+            PlatformVisibleThreadTracker.shared.clear(sceneID: sceneID)
+            let transition = sceneCoordinator.unregister(sceneID: sceneID)
+            if transition.enteredAppBackground {
+                model.applicationDidEnterBackground()
+                PlatformBackgroundRefreshCoordinator.shared.schedule()
+            }
+        }
         .environment(\.openURL, OpenURLAction { url in
             if PlatformDeepLinkParser.isThreadLink(url) || url.scheme == PlatformRoute.nativeScheme {
                 handle(url: url, letOnboardingConfirmConnection: false)
@@ -59,11 +186,13 @@ struct PlatformRootView: View {
             handle(url: url, letOnboardingConfirmConnection: false)
         }
         .onReceive(NotificationCenter.default.publisher(for: .platformRouteReceived)) { note in
-            guard let route = note.userInfo?["route"] as? PlatformRoute else { return }
-            _ = PlatformRouteMailbox.shared.take()
+            guard sceneCoordinator.isPrimaryScene(sceneID) else { return }
+            let route = PlatformRouteMailbox.shared.take() ?? (note.userInfo?["route"] as? PlatformRoute)
+            guard let route else { return }
             handle(route)
         }
         .onReceive(NotificationCenter.default.publisher(for: .t3ConnectSessionChanged)) { note in
+            guard sceneCoordinator.isPrimaryScene(sceneID) else { return }
             guard let capability = model.client as? any T3ConnectCapable,
                   let controller = note.object as? T3ConnectController,
                   controller === capability.t3ConnectController else { return }
@@ -96,13 +225,18 @@ struct PlatformRootView: View {
             processThreadChanges()
         }
         .t3OnChange(of: scenePhase) { _, phase in
-            if phase == .active {
+            let transition = sceneCoordinator.scenePhaseChanged(sceneID: sceneID, phase: phase)
+            if transition.becameAppActive {
                 Task { await model.applicationDidBecomeActive() }
+            }
+            if phase == .active {
                 consumeMailboxRouteIfAvailable()
-                synchronizeNotificationPreference()
-                synchronizeCloudDelivery()
-                refreshIncomingShares()
-            } else if phase == .background {
+                if sceneCoordinator.isPrimaryScene(sceneID) {
+                    synchronizeNotificationPreference()
+                    synchronizeCloudDelivery()
+                    refreshIncomingShares()
+                }
+            } else if transition.enteredAppBackground {
                 model.applicationDidEnterBackground()
                 PlatformBackgroundRefreshCoordinator.shared.schedule()
             }
@@ -182,7 +316,7 @@ struct PlatformRootView: View {
 
     private var subscriptionUsageKey: PlatformSubscriptionUsageObservationKey {
         .init(
-            isActive: scenePhase == .active && !model.isLoading,
+            isActive: scenePhase == .active && !model.isLoading && sceneCoordinator.isPrimaryScene(sceneID),
             environments: model.snapshot.environments.filter(\.isEnabled),
             accountID: (model.client as? any T3ConnectCapable)?.t3ConnectController.account?.id
         )
@@ -200,7 +334,8 @@ struct PlatformRootView: View {
     private var presentedIncomingShare: Binding<T3IncomingShareEnvelope?> {
         Binding(
             get: {
-                guard let envelope = incomingShareCoordinator.pendingEnvelope,
+                guard sceneCoordinator.isPrimaryScene(sceneID),
+                      let envelope = incomingShareCoordinator.pendingEnvelope,
                       !DailyUXCreationContext.projects(in: model.snapshot).isEmpty else { return nil }
                 return envelope
             },
@@ -256,15 +391,17 @@ struct PlatformRootView: View {
     }
 
     private func consumeMailboxRouteIfAvailable() {
-        guard !model.isLoading, let route = PlatformRouteMailbox.shared.take() else { return }
+        guard !model.isLoading,
+              sceneCoordinator.isPrimaryScene(sceneID),
+              let route = PlatformRouteMailbox.shared.take() else { return }
         handle(route)
     }
 
     private func synchronizeNotificationPreference() {
-        guard !model.isLoading else { return }
+        guard !model.isLoading, sceneCoordinator.isPrimaryScene(sceneID) else { return }
         let preference = model.snapshot.settings.notificationsEnabled
-        let previous = lastNotificationPreference
-        lastNotificationPreference = preference
+        let previous = sceneCoordinator.lastNotificationPreference
+        sceneCoordinator.lastNotificationPreference = preference
 
         Task {
             let authorized: Bool?
@@ -285,14 +422,14 @@ struct PlatformRootView: View {
     }
 
     private func synchronizeCloudDelivery() {
-        guard !model.isLoading else { return }
+        guard !model.isLoading, sceneCoordinator.isPrimaryScene(sceneID) else { return }
         PlatformCloudDeliveryCoordinator.shared.synchronize(
             settings: model.snapshot.settings
         )
     }
 
     private func refreshIncomingShares() {
-        guard !model.isLoading else { return }
+        guard !model.isLoading, sceneCoordinator.isPrimaryScene(sceneID) else { return }
         let hasProjects = !DailyUXCreationContext.projects(in: model.snapshot).isEmpty
         Task { @MainActor in
             if await incomingShareCoordinator.refresh(hasProjects: hasProjects) {
@@ -480,33 +617,34 @@ struct PlatformRootView: View {
     /// Home revisions are coalesced by FeatureRootModel, so this performs one
     /// bounded scan per meaningful snapshot change rather than on every render.
     private func processThreadChanges() {
+        guard sceneCoordinator.isPrimaryScene(sceneID) else { return }
         let current = model.snapshot.threads.reduce(into: [String: FeatureThreadState]()) {
             $0[$1.id] = $1.state
         }
         let signals = PlatformThreadTransitionClassifier.signals(
-            previous: previousThreadStates,
+            previous: sceneCoordinator.previousThreadStates,
             current: model.snapshot.threads
         )
-        let statesChanged = current != previousThreadStates
-        previousThreadStates = current
+        let statesChanged = current != sceneCoordinator.previousThreadStates
+        sceneCoordinator.previousThreadStates = current
         // Streaming turns advance the row revision several times a second
         // without changing any thread's state. The recent-thread store and
         // the Live Activity only care about state and membership.
         let membership = model.snapshot.threads.map(PlatformRecentThreadChangeKey.init)
-        let membershipChanged = membership != previousThreadMembership
-        previousThreadMembership = membership
+        let membershipChanged = membership != sceneCoordinator.previousThreadMembership
+        sceneCoordinator.previousThreadMembership = membership
         // The awareness coordinator compares its own visible fields and limits
         // writes. Project names and provider changes must reach that comparison.
         synchronizeAgentAwareness()
         guard statesChanged || membershipChanged else { return }
-        recentThreadsPersistenceTask?.cancel()
+        sceneCoordinator.recentThreadsPersistenceTask?.cancel()
         let threads = model.snapshot.threads
-        recentThreadsPersistenceTask = Task.detached(priority: .utility) {
+        sceneCoordinator.recentThreadsPersistenceTask = Task.detached(priority: .utility) {
             guard !Task.isCancelled else { return }
             PlatformRecentThreadStore.shared.update(from: threads)
         }
         for signal in signals {
-            if scenePhase == .active {
+            if sceneCoordinator.hasActiveScene {
                 PlatformHapticEngine.shared.emit(
                     signal.kind,
                     enabled: model.snapshot.settings.hapticsEnabled
@@ -518,6 +656,7 @@ struct PlatformRootView: View {
     }
 
     private func synchronizeAgentAwareness() {
+        guard sceneCoordinator.isPrimaryScene(sceneID) else { return }
         PlatformAgentAwarenessCoordinator.shared.synchronize(
             snapshot: model.snapshot,
             liveActivitiesEnabled: model.snapshot.settings.liveActivitiesEnabled
